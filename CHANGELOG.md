@@ -11,6 +11,12 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+## [1.0.31] - 2026-12-03
+
+### Changed
+
+- The macOS binaries are signed with a Developer ID and notarized by Apple, so installing with `brew install --cask millwright-software/tap/agent-desk` (or downloading a release) isn't blocked by Gatekeeper.
+
 ## [1.0.30] - 2026-11-18
 
 ### Changed
