@@ -20,6 +20,11 @@ builds:
       - arm64
     ldflags:
       - -s -w
+    hooks:
+      post:
+        # Sign and notarize the macOS binaries (the Homebrew cask installs them as downloaded).
+        - cmd: scripts/notarize-darwin.sh "{{ .Path }}" "{{ .Os }}"
+          output: true
 
 archives:
   - id: default
