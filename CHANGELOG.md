@@ -11,6 +11,8 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+## [1.0.33] - 2026-12-07
+
 ### Added
 
 - **Archive.** The snooze picker (`s`) has a last row, Archive, for a session you are done with for now and want to keep: it has no wake time and never comes back on its own. Archived sessions sit under an `▸ Archived (N)` row below Snoozed, closed by default, and keep their group and their conversation. Open the row and press `Enter` on a session to attach (which brings it back to its group), or `u` to bring it back without opening it. The Shift rings pass over archived sessions, and a group header does not count them. With the cursor on the row, the preview lists them by group with how long since each was last active.
