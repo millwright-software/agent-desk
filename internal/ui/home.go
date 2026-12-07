@@ -7324,7 +7324,7 @@ func (h *Home) renderGroupItem(b *strings.Builder, item session.Item, selected b
 
 	// Calculate indentation based on nesting level (no tree lines, just spaces)
 	// Uses spacingNormal (2 chars) per level for consistent hierarchy visualization
-	indent := strings.Repeat(strings.Repeat(" ", spacingNormal), max(0, item.Level))
+	indent := listMargin + strings.Repeat(strings.Repeat(" ", spacingNormal), max(0, item.Level))
 
 	// Expand/collapse indicator with filled triangles (using cached styles)
 	var expandIcon string
@@ -7373,6 +7373,14 @@ const (
 	// in shape as well as color.
 	statusTick     = "▍"
 	statusTickIdle = "▏"
+
+	// Marks the user sets with the u key are small shapes, not bars, so a
+	// bar always means "what the agent is doing" and a shape "what I marked".
+	markUnread = "•" // come back to this
+	markParked = "▪" // shelved (red or blue)
+
+	// listMargin keeps the arrows and ticks off the pane's left edge.
+	listMargin = " "
 )
 
 // renderSnoozeFoldItem renders the one "N snoozed" row at the bottom of the
@@ -7393,7 +7401,7 @@ func (h *Home) renderSnoozeFoldItem(b *strings.Builder, item session.Item, selec
 	if item.Path == session.ArchiveFoldKey {
 		name = "Archived"
 	}
-	left := iconStyle.Render(icon) + " " + textStyle.Render(fmt.Sprintf("%s (%d)", name, item.SnoozedCount))
+	left := listMargin + iconStyle.Render(icon) + " " + textStyle.Render(fmt.Sprintf("%s (%d)", name, item.SnoozedCount))
 
 	row := left
 	if !item.SnoozeNextWake.IsZero() && h.listRowWidth > 0 {
@@ -7481,7 +7489,7 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 	// session starts in its group header's arrow column with a one-cell tick
 	// in its state color; a sub-session sits two columns in. Hierarchy is
 	// carried by position and by the header's weight.
-	baseIndent := strings.Repeat(treeEmpty, max(0, item.Level-1))
+	baseIndent := listMargin + strings.Repeat(treeEmpty, max(0, item.Level-1))
 
 	// Status indicator with consistent sizing
 	var statusIcon string
@@ -7525,18 +7533,18 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 	// the underlying status; parked states also dim the title so they recede.
 	switch inst.Flag {
 	case session.FlagUnread:
-		// "Come back to this" bookmark: green dot, bold light-green title
-		statusIcon = statusTick
+		// "Come back to this" bookmark: small green dot, bold light-green title
+		statusIcon = markUnread
 		statusStyle = SessionStatusUnread
 		titleStyle = SessionTitleUnread
 	case session.FlagParkedRed:
-		// Hard park: red dot, dim red title at regular weight
-		statusIcon = statusTick
+		// Hard park: small red square, dim red title at regular weight
+		statusIcon = markParked
 		statusStyle = SessionStatusParked
 		titleStyle = SessionTitleParkedRed
 	case session.FlagParkedBlue:
-		// Soft hold ("idle waiting"): blue dot, italic dim blue title
-		statusIcon = statusTick
+		// Soft hold ("idle waiting"): small blue square, italic dim blue title
+		statusIcon = markParked
 		statusStyle = SessionStatusParkedBlue
 		titleStyle = SessionTitleParkedBlue
 	case session.FlagSnoozed:
@@ -7560,12 +7568,12 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 		titleStyle = SessionTitleSelStyle
 	}
 
-	// The tick's own right half is the gap before the title; the error mark
-	// fills its cell and needs a space. An emoji (snoozed) is two cells.
+	// Every mark is followed by one space so titles line up down the list,
+	// whatever the mark. An emoji (snoozed) is two cells and is its own gap.
 	status := statusStyle.Render(statusIcon)
-	statusSep := ""
-	if statusIcon == "✕" {
-		statusSep = " "
+	statusSep := " "
+	if lipgloss.Width(statusIcon) > 1 {
+		statusSep = ""
 	}
 
 	// Worktree branch badge for sessions running in git worktrees

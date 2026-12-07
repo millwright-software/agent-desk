@@ -11,6 +11,11 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+### Changed
+
+- The session list has a one-column left margin, so the arrows and state ticks no longer sit on the pane's edge, and every title starts in the same column.
+- Marks you set with `u` are small shapes instead of bars: `•` for unread and `▪` for parked (red or blue). A bar is now always what the agent is doing (thick for running or waiting, thin for idle) and `✕` is still an error.
+
 ## [1.0.33] - 2026-12-07
 
 ### Added

@@ -367,8 +367,11 @@ func TestDenseListRows(t *testing.T) {
 		s.GroupPath, s.Order = "Work", i
 		s.Title = "title-" + s.ID
 	}
+	d, e := inst("d"), inst("e")
+	d.GroupPath, d.Order, d.Title, d.Flag = "Work", 3, "title-d", session.FlagUnread
+	e.GroupPath, e.Order, e.Title, e.Flag = "Work", 4, "title-e", session.FlagParkedRed
 	a.Status, b.Status, c.Status = session.StatusRunning, session.StatusIdle, session.StatusError
-	h := &Home{instances: []*session.Instance{a, b, c}, listRowWidth: 34}
+	h := &Home{instances: []*session.Instance{a, b, c, d, e}, listRowWidth: 34}
 	h.groupTree = session.NewGroupTree(h.instances)
 	h.rebuildFlatItems()
 
@@ -383,10 +386,12 @@ func TestDenseListRows(t *testing.T) {
 			t.Logf("|%s|", r)
 		}
 	}
-	if !strings.HasPrefix(rows[0], "▾ Work") && !strings.HasPrefix(rows[0], "▾ work") {
-		t.Errorf("header %q: want the arrow first, no hotkey number", rows[0])
+	// One column of margin, then the arrow or the mark. Bars are what the
+	// agent is doing; small shapes are marks set with the u key.
+	if !strings.HasPrefix(rows[0], " ▾ Work") && !strings.HasPrefix(rows[0], " ▾ work") {
+		t.Errorf("header %q: want a one-column margin, then the arrow, no hotkey number", rows[0])
 	}
-	for i, want := range []string{"▍title-a", "▏title-b", "✕ title-c"} {
+	for i, want := range []string{" ▍ title-a", " ▏ title-b", " ✕ title-c", " • title-d", " ▪ title-e"} {
 		if got := rows[i+1]; !strings.HasPrefix(got, want) {
 			t.Errorf("row %d: %q, want it to start %q", i+1, got, want)
 		}
