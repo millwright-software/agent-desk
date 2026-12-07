@@ -1624,3 +1624,63 @@ func TestMoveSubSessionAmongSiblings(t *testing.T) {
 		t.Errorf("expected siblings [s2, s1], got [%s, %s]", group.Sessions[1].ID, group.Sessions[2].ID)
 	}
 }
+
+// Renaming a group onto a path another group holds is refused and changes
+// nothing: taking the path would drop that group and strand its sessions.
+func TestRenameGroupRefusesExistingPath(t *testing.T) {
+	a := &Instance{ID: "a", Title: "a", GroupPath: "work"}
+	b := &Instance{ID: "b", Title: "b", GroupPath: "home"}
+	tree := NewGroupTree([]*Instance{a, b})
+
+	if err := tree.RenameGroup("home", "Work"); err == nil {
+		t.Fatal("rename onto an existing group should be refused")
+	}
+	if a.GroupPath != "work" || b.GroupPath != "home" {
+		t.Errorf("sessions moved on a refused rename: a=%q b=%q", a.GroupPath, b.GroupPath)
+	}
+	if len(tree.Groups["work"].Sessions) != 1 || len(tree.Groups["home"].Sessions) != 1 {
+		t.Error("groups changed on a refused rename")
+	}
+	if got := tree.RemovedPaths(); len(got) != 0 {
+		t.Errorf("a refused rename removed %v", got)
+	}
+
+	if err := tree.RenameGroup("home", "House"); err != nil {
+		t.Fatalf("a free name: %v", err)
+	}
+	if b.GroupPath != "house" {
+		t.Errorf("b in %q, want house", b.GroupPath)
+	}
+}
+
+// The tree names the groups it deleted or renamed away, so an upsert-only
+// save can delete exactly those rows; the copy the TUI saves from carries
+// the list and clears it on the real tree once the save is done.
+func TestRemovedPaths(t *testing.T) {
+	a := &Instance{ID: "a", Title: "a", GroupPath: "work"}
+	b := &Instance{ID: "b", Title: "b", GroupPath: "home"}
+	tree := NewGroupTree([]*Instance{a, b})
+
+	if err := tree.RenameGroup("home", "House"); err != nil {
+		t.Fatal(err)
+	}
+	tree.DeleteGroup("work")
+	if got := strings.Join(tree.RemovedPaths(), ","); got != "home,work" {
+		t.Fatalf("removed: %q, want home,work", got)
+	}
+
+	// A path removed and then recreated is live, and must not be deleted.
+	tree.CreateGroup("Work")
+	if got := strings.Join(tree.RemovedPaths(), ","); got != "home" {
+		t.Errorf("after recreating work: %q, want home", got)
+	}
+
+	cp := tree.ShallowCopyForSave()
+	if got := strings.Join(cp.RemovedPaths(), ","); got != "home" {
+		t.Errorf("the save copy carries %q, want home", got)
+	}
+	cp.ForgetRemoved(cp.RemovedPaths())
+	if got := tree.RemovedPaths(); len(got) != 0 {
+		t.Errorf("after the save: still %v on the real tree", got)
+	}
+}

@@ -355,21 +355,34 @@ func (s *StateDB) UpdateInstanceField(id, field string, value any) error {
 // --- Group CRUD ---
 
 // SaveGroups replaces all groups in a single transaction.
-func (s *StateDB) SaveGroups(groups []*GroupRow) error {
+//
+// It is UPSERT-ONLY, like SaveInstances and for the same reason: with several
+// windows open, each saves from its own snapshot, and "clear the table and
+// write mine" let any window erase a group another window had just created
+// (every expand or collapse saves the groups). Rows not in the list are left
+// alone. A group that really went away (deleted, or renamed to a new path) is
+// named in removed and deleted in the same transaction.
+func (s *StateDB) SaveGroups(groups []*GroupRow, removed ...string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Clear existing groups and re-insert (simpler than diff)
-	if _, err := tx.Exec("DELETE FROM groups"); err != nil {
-		return err
+	for _, path := range removed {
+		if _, err := tx.Exec("DELETE FROM groups WHERE path = ?", path); err != nil {
+			return err
+		}
 	}
 
 	stmt, err := tx.Prepare(`
 		INSERT INTO groups (path, name, expanded, sort_order, default_path)
 		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(path) DO UPDATE SET
+			name = excluded.name,
+			expanded = excluded.expanded,
+			sort_order = excluded.sort_order,
+			default_path = excluded.default_path
 	`)
 	if err != nil {
 		return err

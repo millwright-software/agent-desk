@@ -11,6 +11,11 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+### Fixed
+
+- **A second window can no longer erase a group the first one doesn't know about.** Every group save (and every expand or collapse is one) cleared the groups table and rewrote it from that window's own list, so a group created in another window was deleted, and a renamed or reordered one reverted. Group saves now only add and update; a group is deleted from the store only when it was deleted or renamed in the window doing the save.
+- Renaming a group to the name of another group at the same level is refused with a message. It used to take the other group's place, and that group's sessions disappeared from the list until the next restart.
+
 ### Changed
 
 - **A denser session list.** A session row now starts with a one-cell tick in its state color (`▍` running, waiting, unread or parked; a thinner `▏` idle; `✕` error) in the same column as its group's arrow, and the title follows at once. The tree connectors (`├─`, `└─`), the status dot and the selection arrow column are gone, which gives the title five more columns. The selected row is the highlighted title; its tick keeps its state color. Sub-sessions sit two columns in.

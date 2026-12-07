@@ -3,6 +3,8 @@ package statedb
 import (
 	"encoding/json"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -686,5 +688,61 @@ func TestSaveInstancesUpsertOnly(t *testing.T) {
 	}
 	if loaded, _ = db.LoadInstances(); len(loaded) != 2 {
 		t.Errorf("empty save wiped the table: %d rows remain", len(loaded))
+	}
+}
+
+// Two windows save groups from their own snapshots. A save must never erase
+// a group it does not know about; only a path named as removed is deleted.
+func TestSaveGroupsIsAdditive(t *testing.T) {
+	db := newTestDB(t)
+	paths := func() string {
+		loaded, err := db.LoadGroups()
+		if err != nil {
+			t.Fatalf("LoadGroups: %v", err)
+		}
+		var out []string
+		for _, g := range loaded {
+			out = append(out, g.Path+"="+g.Name)
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+
+	// Window A knows one group.
+	if err := db.SaveGroups([]*GroupRow{{Path: "work", Name: "Work", Expanded: true}}); err != nil {
+		t.Fatal(err)
+	}
+	// Window B creates another and saves both.
+	if err := db.SaveGroups([]*GroupRow{{Path: "work", Name: "Work"}, {Path: "home", Name: "Home", Order: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	// Window A, still on its old snapshot, collapses its group and saves.
+	if err := db.SaveGroups([]*GroupRow{{Path: "work", Name: "Work", Expanded: false}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(); got != "home=Home,work=Work" {
+		t.Fatalf("after a stale save: %q, want both groups (the old code erased home)", got)
+	}
+
+	// A rename is the new path upserted and the old path removed.
+	if err := db.SaveGroups([]*GroupRow{{Path: "house", Name: "House"}}, "home"); err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(); got != "house=House,work=Work" {
+		t.Errorf("after a rename: %q", got)
+	}
+	// A delete with nothing to upsert.
+	if err := db.SaveGroups(nil, "house"); err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(); got != "work=Work" {
+		t.Errorf("after a delete: %q", got)
+	}
+	// An update changes the row in place.
+	if err := db.SaveGroups([]*GroupRow{{Path: "work", Name: "WORK", Order: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(); got != "work=WORK" {
+		t.Errorf("after an update: %q", got)
 	}
 }

@@ -325,9 +325,11 @@ func (s *Storage) SaveWithGroups(instances []*Instance, groupTree *GroupTree) er
 				DefaultPath: g.DefaultPath,
 			})
 		}
-		if err := s.db.SaveGroups(groupRows); err != nil {
+		removed := groupTree.RemovedPaths()
+		if err := s.db.SaveGroups(groupRows, removed...); err != nil {
 			return fmt.Errorf("failed to save groups: %w", err)
 		}
+		groupTree.ForgetRemoved(removed)
 	}
 
 	// Touch metadata for change detection by other instances
@@ -380,9 +382,11 @@ func (s *Storage) SaveGroupsOnly(groupTree *GroupTree) error {
 		})
 	}
 
-	if err := s.db.SaveGroups(groupRows); err != nil {
+	removed := groupTree.RemovedPaths()
+	if err := s.db.SaveGroups(groupRows, removed...); err != nil {
 		return fmt.Errorf("failed to save groups: %w", err)
 	}
+	groupTree.ForgetRemoved(removed)
 
 	return nil
 }

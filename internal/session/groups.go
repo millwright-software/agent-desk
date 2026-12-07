@@ -1,8 +1,10 @@
 package session
 
 import (
+	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -77,6 +79,17 @@ type GroupTree struct {
 	// by default; the UI owns this and sets it before Flatten. (A map because
 	// folds were per group through v1.0.29; other keys are ignored.)
 	SnoozeOpen map[string]bool
+
+	// removed holds the paths of groups this tree deleted or renamed away
+	// since the last save. Saves are upsert-only (other windows' groups must
+	// survive them), so a group that is really gone has to be named for the
+	// save to delete its row. See RemovedPaths.
+	removedMu sync.Mutex
+	removed   map[string]bool
+	// On a ShallowCopyForSave copy: the removed paths as they stood when the
+	// copy was made, and the tree to tell once the save has deleted them.
+	removedSnap  []string
+	removedOwner *GroupTree
 }
 
 // NewGroupTree creates a new group tree from instances
@@ -873,13 +886,17 @@ func (t *GroupTree) CreateSubgroup(parentPath, name string) *Group {
 }
 
 // RenameGroup renames a group and updates all subgroups
-func (t *GroupTree) RenameGroup(oldPath, newName string) {
+//
+// A rename onto a path another group already holds is refused with an error
+// and changes nothing: taking the path would drop that group from the tree
+// and leave its sessions on no row of the list.
+func (t *GroupTree) RenameGroup(oldPath, newName string) error {
 	// Sanitized like session titles: a composed emoji in a group
 	// name mis-measures exactly the same way and breaks the same frame.
 	newName = SanitizeDisplayName(newName)
 	group, exists := t.Groups[oldPath]
 	if !exists {
-		return
+		return nil
 	}
 
 	// Sanitize name to prevent path traversal and security issues
@@ -897,7 +914,17 @@ func (t *GroupTree) RenameGroup(oldPath, newName string) {
 
 	if newPath == oldPath {
 		group.Name = sanitizedName
-		return
+		return nil
+	}
+	if other, taken := t.Groups[newPath]; taken {
+		return fmt.Errorf("a group named %q already exists here", other.Name)
+	}
+	for path := range t.Groups {
+		if strings.HasPrefix(path, oldPath+"/") {
+			if _, taken := t.Groups[newPath+path[len(oldPath):]]; taken {
+				return fmt.Errorf("a group already exists at %q", newPath+path[len(oldPath):])
+			}
+		}
 	}
 
 	// Update all sessions in the group
@@ -921,6 +948,7 @@ func (t *GroupTree) RenameGroup(oldPath, newName string) {
 
 	// Remove old subgroup entries and add with new paths
 	for oldSubPath, g := range subgroupsToUpdate {
+		t.markRemoved(oldSubPath)
 		delete(t.Groups, oldSubPath)
 		t.Groups[g.Path] = g
 		expanded := t.Expanded[oldSubPath]
@@ -933,12 +961,14 @@ func (t *GroupTree) RenameGroup(oldPath, newName string) {
 	group.Path = newPath
 
 	// Update maps for main group
+	t.markRemoved(oldPath)
 	delete(t.Groups, oldPath)
 	t.Groups[newPath] = group
 	delete(t.Expanded, oldPath)
 	t.Expanded[newPath] = group.Expanded
 
 	t.rebuildGroupList()
+	return nil
 }
 
 // hasSubgroups reports whether any group exists under the given path
@@ -949,6 +979,50 @@ func (t *GroupTree) hasSubgroups(path string) bool {
 		}
 	}
 	return false
+}
+
+// markRemoved records that a group path left this tree on purpose.
+func (t *GroupTree) markRemoved(path string) {
+	t.removedMu.Lock()
+	defer t.removedMu.Unlock()
+	if t.removed == nil {
+		t.removed = make(map[string]bool)
+	}
+	t.removed[path] = true
+}
+
+// RemovedPaths lists the group paths this tree deleted or renamed away and
+// that do not exist in it now (a path removed and then recreated is live).
+// The save deletes exactly these rows, then calls ForgetRemoved. On a
+// ShallowCopyForSave copy it returns the list as it stood at copy time.
+func (t *GroupTree) RemovedPaths() []string {
+	if t.removedOwner != nil {
+		return t.removedSnap
+	}
+	t.removedMu.Lock()
+	defer t.removedMu.Unlock()
+	var paths []string
+	for p := range t.removed {
+		if _, live := t.Groups[p]; !live {
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+// ForgetRemoved drops paths a save has deleted from the store. Called on a
+// save copy, it clears them on the tree the copy was made from; safe from
+// the save goroutine.
+func (t *GroupTree) ForgetRemoved(paths []string) {
+	if t.removedOwner != nil {
+		t = t.removedOwner
+	}
+	t.removedMu.Lock()
+	defer t.removedMu.Unlock()
+	for _, p := range paths {
+		delete(t.removed, p)
+	}
 }
 
 // DeleteGroup deletes a group, all its subgroups, and moves all sessions to default
@@ -975,6 +1049,7 @@ func (t *GroupTree) DeleteGroup(path string) []*Instance {
 			allMovedSessions = append(allMovedSessions, subGroup.Sessions...)
 			delete(t.Groups, subPath)
 			delete(t.Expanded, subPath)
+			t.markRemoved(subPath)
 		}
 	}
 
@@ -1004,6 +1079,7 @@ func (t *GroupTree) DeleteGroup(path string) []*Instance {
 	// Remove the main group
 	delete(t.Groups, path)
 	delete(t.Expanded, path)
+	t.markRemoved(path)
 	t.rebuildGroupList()
 
 	return allMovedSessions
@@ -1281,9 +1357,15 @@ func (t *GroupTree) ShallowCopyForSave() *GroupTree {
 		}
 	}
 
+	owner := t
+	if t.removedOwner != nil {
+		owner = t.removedOwner // a copy of a copy still reports to the real tree
+	}
 	return &GroupTree{
 		GroupList: groupListCopy,
 		// Groups and Expanded maps not needed since only GroupList is iterated in save
+		removedSnap:  t.RemovedPaths(),
+		removedOwner: owner,
 	}
 }
 

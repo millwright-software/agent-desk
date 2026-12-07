@@ -8,6 +8,24 @@ preview/UX work first.**
 Key fork fact: we ship `AllowMultiple=true` (concurrent TUIs/CLI), which makes
 the full-table-sweep saves an ACTIVE data-loss risk, not theoretical.
 
+## Status, 2026-12-06
+
+The data-loss cluster is closed for what was checked:
+- `61b90dde` (empty-payload sweep) and `d6f0d7bb` (upsert-only instance saves)
+  were already in the fork: `SaveInstances` refuses an empty list and never
+  deletes; real deletions go through `DeleteInstance`.
+- `0c043099` (additive `SaveGroups`) done on 12/6: upsert plus an explicit
+  removed list from the tree (`GroupTree.RemovedPaths`).
+- `69d11f75` (rename onto an existing sibling) done on 12/6: `RenameGroup`
+  returns an error and changes nothing.
+
+Still open from that cluster: a window saving a whole row from an old snapshot
+can overwrite a newer title, group or marker another window wrote
+(`a9ea185d` is the related upstream design item). The storage watcher's reload
+narrows the window; nothing closes it.
+
+Everything else below is as surveyed in July and not re-checked.
+
 ## Tier 1 — clean, low-risk, high-value (do first)
 - `61b90dde` — refuse empty-payload `SaveInstances` sweep (an empty save runs
   unconditional `DELETE FROM instances` = whole table wiped). Ours: statedb.go:257. Clean.
