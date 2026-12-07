@@ -400,3 +400,67 @@ func TestDenseListRows(t *testing.T) {
 		}
 	}
 }
+
+// Archive: the snooze picker's last row puts a session away with no wake
+// time. It sits in its own Archived fold under Snoozed, keeps its group,
+// never wakes, and u brings it back.
+func TestArchive(t *testing.T) {
+	a, b, c := inst("a"), inst("b"), inst("c")
+	for i, s := range []*session.Instance{a, b, c} {
+		s.GroupPath, s.Order = "Work", i
+	}
+	h := &Home{instances: []*session.Instance{a, b, c}}
+	h.groupTree = session.NewGroupTree(h.instances)
+
+	rows := pickerRows(time.Now())
+	if last := rows[len(rows)-1]; last.Label != session.ArchiveLabel || !last.At.IsZero() {
+		t.Fatalf("the picker's last row: %+v, want Archive with no time", last)
+	}
+
+	h.snoozeSession(a, time.Time{}) // what the Archive row sends
+	h.snoozeSession(b, time.Now().Add(2*time.Hour))
+	if a.Flag != session.FlagArchived || !a.SnoozeUntil.IsZero() {
+		t.Fatalf("a: flag %v until %v, want archived with no wake", a.Flag, a.SnoozeUntil)
+	}
+	if a.SnoozeDue(time.Now().AddDate(10, 0, 0)) {
+		t.Error("an archived session must never come due")
+	}
+	if !a.Flag.IsSkipped() {
+		t.Error("the Shift rings should pass over an archived session")
+	}
+
+	var keys []string
+	for _, it := range h.flatItems {
+		if it.Type == session.ItemTypeSnoozeFold {
+			keys = append(keys, it.Path)
+		}
+	}
+	if len(keys) != 2 || keys[0] != session.SnoozeFoldKey || keys[1] != session.ArchiveFoldKey {
+		t.Fatalf("folds: %q, want Snoozed then Archived", keys)
+	}
+	if got := h.groupTree.LiveSessionCountForGroup("Work"); got != 1 {
+		t.Errorf("live count: %d, want 1 (c)", got)
+	}
+	if h.foldKeyFor(a) != session.ArchiveFoldKey || h.foldKeyFor(b) != session.SnoozeFoldKey {
+		t.Error("each folded session reports its own fold")
+	}
+
+	// Open only the archive: a shows under it, in its own group still.
+	h.setSnoozeFold(session.ArchiveFoldKey, true)
+	last := h.flatItems[len(h.flatItems)-1]
+	if last.Session != a || last.Path != "Work" || a.GroupPath != "Work" {
+		t.Errorf("open archive: last row %+v, want a, still in Work", last)
+	}
+
+	// u brings it back.
+	a.Flag = a.Flag.Next()
+	h.rebuildFlatItems()
+	if a.Flag != session.FlagNone {
+		t.Errorf("after u: %v, want no marker", a.Flag)
+	}
+	for _, it := range h.flatItems {
+		if it.Type == session.ItemTypeSnoozeFold && it.Path == session.ArchiveFoldKey {
+			t.Error("the Archived row should be gone once it is empty")
+		}
+	}
+}

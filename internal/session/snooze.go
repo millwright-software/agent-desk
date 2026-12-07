@@ -106,6 +106,19 @@ func (i *Instance) Snooze(until time.Time) {
 	i.Acknowledge()
 }
 
+// ArchiveLabel is the snooze picker's row for Archive, and its tally label.
+const ArchiveLabel = "Archive"
+
+// Archive puts the session away with no wake time: it leaves the live list
+// for the Archived fold and stays there until the u key or attaching brings
+// it back. Nothing about the session itself changes; its conversation and
+// its group are kept.
+func (i *Instance) Archive() {
+	i.Flag = FlagArchived
+	i.SnoozeUntil = time.Time{}
+	i.Acknowledge()
+}
+
 // ClearSnooze cancels a pending snooze. The flag drops to none only if the
 // session was snoozed; other markers are left alone.
 func (i *Instance) ClearSnooze() {

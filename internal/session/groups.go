@@ -38,6 +38,9 @@ const (
 // valid group path, so it can never collide with one.
 const SnoozeFoldKey = "\x00snoozed"
 
+// ArchiveFoldKey is the same for the "Archived (N)" row under it.
+const ArchiveFoldKey = "\x00archived"
+
 // Item represents a single item in the flattened group tree view
 type Item struct {
 	Type                ItemType
@@ -396,31 +399,33 @@ func (t *GroupTree) FlattenAll() []Item {
 func (t *GroupTree) flatten(all bool) []Item {
 	items := []Item{}
 
-	// Every snoozed session leaves its group for the one fold at the bottom
-	// of the list, with its sub-sessions, whether or not its group is
-	// showing: a collapsed group must not hide a snooze from the count.
-	type snoozedEntry struct {
+	// Every snoozed or archived session leaves its group for a fold at the
+	// bottom of the list, with its sub-sessions, whether or not its group is
+	// showing: a collapsed group must not hide one from the count.
+	type foldEntry struct {
 		inst *Instance
 		path string
 		subs []*Instance
 	}
-	var snoozed []snoozedEntry
-	inFold := make(map[string]bool) // IDs of the snoozed and their subs
+	var snoozed, archived []foldEntry
+	inFold := make(map[string]bool) // IDs of the folded and their subs
 	for _, group := range t.GroupList {
 		for _, s := range group.Sessions {
-			if s.Flag == FlagSnoozed && !s.IsSubSession() {
-				snoozed = append(snoozed, snoozedEntry{inst: s, path: group.Path})
-				inFold[s.ID] = true
+			if !s.Flag.IsFolded() || s.IsSubSession() {
+				continue
 			}
-		}
-	}
-	for i := range snoozed {
-		if g := t.Groups[snoozed[i].path]; g != nil {
-			for _, s := range g.Sessions {
-				if s.IsSubSession() && s.ParentSessionID == snoozed[i].inst.ID {
-					snoozed[i].subs = append(snoozed[i].subs, s)
-					inFold[s.ID] = true
+			e := foldEntry{inst: s, path: group.Path}
+			for _, sub := range group.Sessions {
+				if sub.IsSubSession() && sub.ParentSessionID == s.ID {
+					e.subs = append(e.subs, sub)
+					inFold[sub.ID] = true
 				}
+			}
+			inFold[s.ID] = true
+			if s.Flag == FlagArchived {
+				archived = append(archived, e)
+			} else {
+				snoozed = append(snoozed, e)
 			}
 		}
 	}
@@ -559,44 +564,54 @@ func (t *GroupTree) flatten(all bool) []Item {
 		}
 	}
 
-	if len(snoozed) > 0 {
-		open := all || t.SnoozeOpen[SnoozeFoldKey]
-		items = append(items, Item{
+	// Snoozed first (soonest wake first), then Archived (list order).
+	emitFold := func(key string, entries []foldEntry) {
+		if len(entries) == 0 {
+			return
+		}
+		open := all || t.SnoozeOpen[key]
+		fold := Item{
 			Type:           ItemTypeSnoozeFold,
 			Level:          0,
-			Path:           SnoozeFoldKey,
-			SnoozedCount:   len(snoozed),
+			Path:           key,
+			SnoozedCount:   len(entries),
 			SnoozeFoldOpen: open,
-			SnoozeNextWake: snoozed[0].inst.SnoozeUntil,
-		})
-		if open {
-			// Drawn like a group's sessions, each row keeping its own
-			// group's Path so every per-session action still finds its home.
-			for i, e := range snoozed {
-				last := i == len(snoozed)-1
+		}
+		if key == SnoozeFoldKey {
+			fold.SnoozeNextWake = entries[0].inst.SnoozeUntil
+		}
+		items = append(items, fold)
+		if !open {
+			return
+		}
+		// Drawn like a group's sessions, each row keeping its own group's
+		// Path so every per-session action still finds its home.
+		for i, e := range entries {
+			last := i == len(entries)-1
+			items = append(items, Item{
+				Type:          ItemTypeSession,
+				Session:       e.inst,
+				Level:         1,
+				Path:          e.path,
+				IsLastInGroup: last && len(e.subs) == 0,
+			})
+			for j, sub := range e.subs {
+				lastSub := j == len(e.subs)-1
 				items = append(items, Item{
-					Type:          ItemTypeSession,
-					Session:       e.inst,
-					Level:         1,
-					Path:          e.path,
-					IsLastInGroup: last && len(e.subs) == 0,
+					Type:                ItemTypeSession,
+					Session:             sub,
+					Level:               2,
+					Path:                e.path,
+					IsLastInGroup:       last && lastSub,
+					IsSubSession:        true,
+					IsLastSubSession:    lastSub,
+					ParentIsLastInGroup: last,
 				})
-				for j, sub := range e.subs {
-					lastSub := j == len(e.subs)-1
-					items = append(items, Item{
-						Type:                ItemTypeSession,
-						Session:             sub,
-						Level:               2,
-						Path:                e.path,
-						IsLastInGroup:       last && lastSub,
-						IsSubSession:        true,
-						IsLastSubSession:    lastSub,
-						ParentIsLastInGroup: last,
-					})
-				}
 			}
 		}
 	}
+	emitFold(SnoozeFoldKey, snoozed)
+	emitFold(ArchiveFoldKey, archived)
 
 	return items
 }
@@ -1137,7 +1152,7 @@ func (t *GroupTree) LiveSessionCountForGroup(groupPath string) int {
 		}
 		snoozed := make(map[string]bool)
 		for _, s := range g.Sessions {
-			if s.Flag == FlagSnoozed && !s.IsSubSession() {
+			if s.Flag.IsFolded() && !s.IsSubSession() {
 				snoozed[s.ID] = true
 			}
 		}

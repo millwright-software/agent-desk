@@ -53,7 +53,7 @@ func (d *SnoozeDialog) Show(instanceID, title string) {
 	d.instanceID = instanceID
 	d.title = title
 	d.err = ""
-	d.suggestions = session.SnoozeSuggestions(time.Now())
+	d.suggestions = pickerRows(time.Now())
 	d.input.SetValue("")
 	d.focusInput()
 }
@@ -134,7 +134,7 @@ func (d *SnoozeDialog) Update(msg tea.KeyMsg) (*SnoozeDialog, tea.Cmd) {
 	case "enter":
 		// Rebuild the rows for this instant so a dialog left open does not
 		// hand back a landmark that has since passed.
-		d.suggestions = session.SnoozeSuggestions(time.Now())
+		d.suggestions = pickerRows(time.Now())
 		until, pick, err := d.resolve(time.Now())
 		if err != nil {
 			d.err = err.Error()
@@ -159,8 +159,17 @@ func (d *SnoozeDialog) Update(msg tea.KeyMsg) (*SnoozeDialog, tea.Cmd) {
 	return d, cmd
 }
 
+// pickerRows is the week's landmarks plus Archive as the last row: a zero
+// wake time, which the home view reads as "put away, no wake".
+func pickerRows(now time.Time) []session.SnoozePreset {
+	return append(session.SnoozeSuggestions(now), session.SnoozePreset{Label: session.ArchiveLabel})
+}
+
 // previewTime renders a resolved wake time for the dialog.
 func previewTime(t, now time.Time) string {
+	if t.IsZero() {
+		return "no wake"
+	}
 	if t.Sub(now) < 6*24*time.Hour {
 		return t.Format("Mon 3:04pm")
 	}

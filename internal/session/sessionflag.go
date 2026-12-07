@@ -14,6 +14,7 @@ const (
 	FlagParkedRed                     // dim red: shelved / skip visually
 	FlagParkedBlue                    // dim blue: shelved, second bucket
 	FlagSnoozed                       // dim red + wake time: parked until SnoozeUntil, then unread
+	FlagArchived                      // put away with no wake time; kept, out of the live list
 )
 
 // Next returns the next flag in the u-key cycle:
@@ -38,11 +39,15 @@ func (f SessionFlag) IsSet() bool { return f != FlagNone }
 
 // IsParked reports whether the flag is one of the shelved/dimmed states.
 func (f SessionFlag) IsParked() bool {
-	return f == FlagParkedRed || f == FlagParkedBlue || f == FlagSnoozed
+	return f == FlagParkedRed || f == FlagParkedBlue || f == FlagSnoozed || f == FlagArchived
 }
+
+// IsFolded reports whether the session is drawn in a fold at the bottom of
+// the list (Snoozed or Archived) instead of in its group's rows.
+func (f SessionFlag) IsFolded() bool { return f == FlagSnoozed || f == FlagArchived }
 
 // IsSkipped reports whether attached Shift+Left/Right switching should pass
 // over the session: red parking and snoozing both mean "not now".
 func (f SessionFlag) IsSkipped() bool {
-	return f == FlagParkedRed || f == FlagSnoozed
+	return f == FlagParkedRed || f == FlagSnoozed || f == FlagArchived
 }

@@ -127,7 +127,13 @@ In 2 weeks, In a month, whichever are still ahead. Typing narrows them;
 else the typed time. Every pick is counted by row (typed times as "typed");
 `agent-desk snooze` prints the tally, the evidence for reshaping the list.
 
-While snoozed the session is skipped by `Shift+Left`/`Shift+Right` like red
+The picker's last row is **Archive**: no wake time. The session goes under
+the `▸ Archived (N)` row below Snoozed and stays there until you bring it
+back, by attaching to it or pressing `u` on it. It keeps its group and its
+conversation. Use it for a session you are done with for now and want to be
+able to find later.
+
+While snoozed or archived the session is skipped by `Shift+Left`/`Shift+Right` like red
 parking. `u` or attaching cancels the snooze.
 
 > **Note:** `M` opened an MCP Manager dialog in earlier versions. MCPs are now

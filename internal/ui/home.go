@@ -3907,7 +3907,11 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				// On the snooze fold or a session inside it, left folds it
 				// and lands on its row. Never falls through: these rows sit
 				// outside every group, so there is no group to collapse.
-				h.setSnoozeFold(session.SnoozeFoldKey, false)
+				key := item.Path // the fold row's own key
+				if item.Type == session.ItemTypeSession {
+					key = h.foldKeyFor(item.Session)
+				}
+				h.setSnoozeFold(key, false)
 				return h, nil
 			}
 			if item.Type == session.ItemTypeGroup {
@@ -4254,7 +4258,12 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if item.Type == session.ItemTypeSession && item.Session != nil {
 				inst := item.Session
 				wasSnoozed := inst.Flag == session.FlagSnoozed
+				wasArchived := inst.Flag == session.FlagArchived
 				inst.Flag = inst.Flag.Next()
+				if wasArchived {
+					// u on an archived session brings it back to its group.
+					h.rebuildFlatItems()
+				}
 				// u on a snoozed session cancels the snooze (Next lands on
 				// none) and sends it back to its group.
 				if wasSnoozed {
@@ -4959,21 +4968,43 @@ func snoozeIcon(until, now time.Time) string {
 // session still sitting in the legacy Snoozed group is sent home first.
 func (h *Home) snoozeSession(inst *session.Instance, until time.Time) {
 	h.returnFromSnooze(inst)
-	inst.Snooze(until)
+	if until.IsZero() {
+		inst.Archive() // the picker's Archive row: no wake time
+	} else {
+		inst.Snooze(until)
+	}
 	h.rebuildFlatItems()
 	h.forceSaveInstances()
 }
 
-// inSnoozeFold reports whether a session is drawn in the snooze fold at the
-// bottom of the list: snoozed itself, or the sub-session of a snoozed parent.
+// foldKeyFor is the key of the fold a folded session is drawn in.
+func (h *Home) foldKeyFor(inst *session.Instance) string {
+	flag := inst.Flag
+	if inst.IsSubSession() {
+		for _, p := range h.instances {
+			if p.ID == inst.ParentSessionID {
+				flag = p.Flag
+				break
+			}
+		}
+	}
+	if flag == session.FlagArchived {
+		return session.ArchiveFoldKey
+	}
+	return session.SnoozeFoldKey
+}
+
+// inSnoozeFold reports whether a session is drawn in a fold at the bottom of
+// the list (Snoozed or Archived): folded itself, or the sub-session of a
+// folded parent.
 func (h *Home) inSnoozeFold(inst *session.Instance) bool {
-	if inst.Flag == session.FlagSnoozed && !inst.IsSubSession() {
+	if inst.Flag.IsFolded() && !inst.IsSubSession() {
 		return true
 	}
 	if inst.IsSubSession() {
 		for _, p := range h.instances {
 			if p.ID == inst.ParentSessionID {
-				return p.Flag == session.FlagSnoozed && !p.IsSubSession() && p.GroupPath == inst.GroupPath
+				return p.Flag.IsFolded() && !p.IsSubSession() && p.GroupPath == inst.GroupPath
 			}
 		}
 	}
@@ -5628,6 +5659,11 @@ func (h *Home) attachSessionWithBanner(inst *session.Instance, banner *tmux.Atta
 		// Opening a snoozed session cancels the snooze: back to its group.
 		inst.SnoozeUntil = time.Time{}
 		h.returnFromSnooze(inst)
+		h.rebuildFlatItems()
+	}
+	if inst.Flag == session.FlagArchived {
+		// Opening an archived session brings it back to its group.
+		inst.Flag = session.FlagNone
 		h.rebuildFlatItems()
 	}
 	inst.Flag = session.FlagNone
@@ -7353,7 +7389,11 @@ func (h *Home) renderSnoozeFoldItem(b *strings.Builder, item session.Item, selec
 	if item.SnoozeFoldOpen {
 		icon = "▾"
 	}
-	left := iconStyle.Render(icon) + " " + textStyle.Render(fmt.Sprintf("Snoozed (%d)", item.SnoozedCount))
+	name := "Snoozed"
+	if item.Path == session.ArchiveFoldKey {
+		name = "Archived"
+	}
+	left := iconStyle.Render(icon) + " " + textStyle.Render(fmt.Sprintf("%s (%d)", name, item.SnoozedCount))
 
 	row := left
 	if !item.SnoozeNextWake.IsZero() && h.listRowWidth > 0 {
@@ -7369,22 +7409,26 @@ func (h *Home) renderSnoozeFoldItem(b *strings.Builder, item session.Item, selec
 // renderSnoozeFoldPreview is the right pane for the snooze fold row: every
 // snoozed session under the group it will wake into, soonest wake first. The
 // list itself is one flat bucket; this is where the groups still show.
-func (h *Home) renderSnoozeFoldPreview(width, height int) string {
+func (h *Home) renderSnoozeFoldPreview(key string, width, height int) string {
+	flag, title, note := session.FlagSnoozed, "⏰ Snoozed", "Each wakes into its own group, as unread."
+	if key == session.ArchiveFoldKey {
+		flag, title, note = session.FlagArchived, "Archived", "Put away with no wake time. Enter or u brings one back to its group."
+	}
 	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).Render("⏰ Snoozed"))
+	b.WriteString(lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).Render(title))
 	b.WriteString("\n\n")
 
 	byGroup := make(map[string][]*session.Instance)
 	total := 0
 	for _, s := range h.instances {
-		if s.Flag == session.FlagSnoozed && !s.IsSubSession() {
+		if s.Flag == flag && !s.IsSubSession() {
 			byGroup[s.GroupPath] = append(byGroup[s.GroupPath], s)
 			total++
 		}
 	}
 	b.WriteString(lipgloss.NewStyle().Foreground(ColorText).Bold(true).Render(fmt.Sprintf("%d sessions", total)))
 	b.WriteString("\n")
-	b.WriteString(DimStyle.Render("Each wakes into its own group, as unread."))
+	b.WriteString(DimStyle.Render(note))
 	b.WriteString("\n")
 
 	dim := lipgloss.NewStyle().Foreground(ColorTextDim)
@@ -7408,7 +7452,10 @@ func (h *Home) renderSnoozeFoldPreview(width, height int) string {
 				if lines >= height {
 					break
 				}
-				wake := session.FormatSnoozeUntil(s.SnoozeUntil, now)
+				wake := columnAge(s.GetLastActivityTime(), now) // archived: how long since it was last active
+				if flag == session.FlagSnoozed {
+					wake = session.FormatSnoozeUntil(s.SnoozeUntil, now)
+				}
 				title := s.Title
 				if room := width - 4 - lipgloss.Width(wake) - 2; room > 4 && lipgloss.Width(title) > room {
 					title = string([]rune(title)[:room-1]) + "…"
@@ -7498,6 +7545,12 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 		// separator after it is dropped below to keep titles aligned.
 		statusIcon = snoozeIcon(inst.SnoozeUntil, time.Now())
 		statusStyle = lipgloss.NewStyle()
+		titleStyle = SessionTitleSnoozed
+	case session.FlagArchived:
+		// Archived: the thin idle tick and a dim title; its age stays in the
+		// columns, since there is no wake time to show.
+		statusIcon = statusTickIdle
+		statusStyle = SessionStatusIdle
 		titleStyle = SessionTitleSnoozed
 	}
 
@@ -7838,7 +7891,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 
 	// If group is selected, show group info
 	if item.Type == session.ItemTypeSnoozeFold {
-		return h.renderSnoozeFoldPreview(width, height)
+		return h.renderSnoozeFoldPreview(item.Path, width, height)
 	}
 	if item.Type == session.ItemTypeGroup {
 		return h.renderGroupPreview(item.Group, width, height)
