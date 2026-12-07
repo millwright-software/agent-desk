@@ -68,6 +68,22 @@ like park ... and I just want to be able to retrieve later."
   it. Nothing breaks, but a machine on an older version shows archived
   sessions in their groups.
 
+## List margin and mark shapes (v1.0.34)
+
+**Ask (after seeing v1.0.33 live):** "put like a slight padding margin on the
+left? The ticks are all the way to the left, so a little bit hard to read.
+But yeah, the thin gray ones are fine. The thick ones are good ... smaller
+circles or anything ... I saw that tiny X. I'm all for that, just kind of some
+visual separator, the different statuses."
+
+`listMargin` (one space) leads every row: group headers, session rows, the
+fold rows. A bar is now only what the agent is doing (thick running or
+waiting, thin idle); marks set with `u` are shapes (`•` unread, `▪` parked
+red or blue); `✕` stays for error. Every mark is followed by a space so titles
+share a column, which gives back one of the five columns the dense list
+saved. Running and waiting still differ by color alone; offered a separate
+glyph for waiting, not asked for.
+
 ## Decided against
 
 Read-only transcript outline in the preview (the Juggler-survey idea). Shown

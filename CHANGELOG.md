@@ -11,6 +11,8 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+## [1.0.34] - 2026-12-07
+
 ### Changed
 
 - The session list has a one-column left margin, so the arrows and state ticks no longer sit on the pane's edge, and every title starts in the same column.
