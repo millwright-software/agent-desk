@@ -69,9 +69,9 @@ Each session shows what its agent is doing:
 
 | Status | Symbol | Meaning |
 |--------|--------|---------|
-| Running | `●` yellow | Actively working |
-| Waiting | `●` green | Needs your input |
-| Idle | `○` gray | Ready for commands |
+| Running | `▍` yellow | Actively working |
+| Waiting | `▍` green | Needs your input |
+| Idle | `▏` gray | Ready for commands |
 | Error | `✕` red | Something went wrong |
 
 Claude sessions read the session hook and transcript, so the status is exact and includes the current model.

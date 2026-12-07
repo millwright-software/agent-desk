@@ -64,9 +64,9 @@ Complete reference for agent-desk Terminal UI features.
 
 | Symbol | Status | Color | Meaning |
 |--------|--------|-------|---------|
-| `●` | Running | Green | Active, content changed in last 2s |
+| `▍` | Running | Green | Active, content changed in last 2s |
 | `◐` | Waiting | Yellow | Stopped, unacknowledged |
-| `○` | Idle | Gray | Stopped, acknowledged |
+| `▏` | Idle | Gray | Stopped, acknowledged |
 | `✕` | Error | Red | tmux session doesn't exist |
 | `⟳` | Starting | Yellow | Session launching |
 

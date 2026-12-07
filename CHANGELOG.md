@@ -11,6 +11,12 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+### Changed
+
+- **A denser session list.** A session row now starts with a one-cell tick in its state color (`▍` running, waiting, unread or parked; a thinner `▏` idle; `✕` error) in the same column as its group's arrow, and the title follows at once. The tree connectors (`├─`, `└─`), the status dot and the selection arrow column are gone, which gives the title five more columns. The selected row is the highlighted title; its tick keeps its state color. Sub-sessions sit two columns in.
+- Group headers no longer show `1·` to `9·` in front of the name. The number keys still jump to the first nine root groups.
+- The per-session color swatch in the list is a small square (`▪`), so it does not read as a second state tick.
+
 ## [1.0.31] - 2026-12-03
 
 ### Changed

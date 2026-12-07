@@ -7302,15 +7302,9 @@ func (h *Home) renderGroupItem(b *strings.Builder, item session.Item, selected b
 		}
 	}
 
-	// Hotkey indicator (subtle, only for root groups, hidden when selected)
-	// Uses pre-computed RootGroupNum from rebuildFlatItems() - O(1) lookup instead of O(n) loop
-	hotkeyStr := ""
-	if item.Level == 0 && !selected {
-		if item.RootGroupNum >= 1 && item.RootGroupNum <= 9 {
-			hotkeyStr = GroupHotkeyStyle.Render(fmt.Sprintf("%d·", item.RootGroupNum))
-		}
-	}
-
+	// No hotkey number in front of the name (v1.0.32): the 1-9 keys still
+	// jump to root groups, but the digits cost two columns on every header
+	// and pushed the arrow out of line with the session ticks under it.
 	// Select appropriate cached styles based on selection state
 	nameStyle := GroupNameStyle
 	countStyle := GroupCountStyle
@@ -7324,21 +7318,21 @@ func (h *Home) renderGroupItem(b *strings.Builder, item session.Item, selected b
 	sessionCount := h.groupTree.LiveSessionCountForGroup(group.Path)
 	countStr := countStyle.Render(fmt.Sprintf(" (%d)", sessionCount))
 
-	// Build the row: [indent][hotkey][expand] [name](count)
-	row := fmt.Sprintf("%s%s%s %s%s", indent, hotkeyStr, expandIcon, nameStyle.Render(group.Name), countStr)
+	// Build the row: [indent][expand] [name](count)
+	row := fmt.Sprintf("%s%s %s%s", indent, expandIcon, nameStyle.Render(group.Name), countStr)
 	b.WriteString(row)
 	b.WriteString("\n")
 }
 
-// Tree drawing characters for visual hierarchy
+// Row drawing characters. The tree connectors (├─ └─ │) went in v1.0.32.
 const (
-	treeBranch = "├─" // Mid-level item (has siblings below)
-	treeLast   = "└─" // Last item in group (no siblings below)
-	treeLine   = "│ " // Continuation line
-	treeEmpty  = "  " // Empty space (for alignment)
-	// Sub-session connectors (nested under parent)
-	subBranch = "├─" // Sub-session with siblings below
-	subLast   = "└─" // Last sub-session
+	treeEmpty = "  " // One level of indentation
+
+	// The session row's state mark: a one-cell bar at the row's left edge,
+	// colored by state. The idle one is thinner, so idle and active differ
+	// in shape as well as color.
+	statusTick     = "▍"
+	statusTickIdle = "▏"
 )
 
 // renderSnoozeFoldItem renders the one "N snoozed" row at the bottom of the
@@ -7432,61 +7426,30 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 	// Snapshot status under read lock to avoid races with background worker
 	instStatus := inst.GetStatusThreadSafe()
 
-	// Tree style for connectors - Use ColorText for clear visibility of box-drawing characters
-	treeStyle := TreeConnectorStyle
-
-	// Calculate base indentation for parent levels
-	// Level 1 means direct child of root group, Level 2 means child of nested group, etc.
-	baseIndent := ""
-	if item.Level > 1 {
-		// For deeply nested items, add spacing for parent levels
-		// Sub-sessions get extra indentation (they're at Level = groupLevel + 2)
-		if item.IsSubSession {
-			// Sub-session: indent for group level, then continuation line for parent
-			// Add leading space so │ aligns with ├ in regular items (both at position 1)
-			groupIndent := strings.Repeat(treeEmpty, item.Level-2)
-			if item.ParentIsLastInGroup {
-				baseIndent = groupIndent + "  " // 2 spaces - parent is last, no continuation needed
-			} else {
-				// Style the │ character - leading space aligns │ with ├ above
-				baseIndent = groupIndent + " " + treeStyle.Render("│")
-			}
-		} else {
-			baseIndent = strings.Repeat(treeEmpty, item.Level-1)
-		}
-	}
-
-	// Tree connector: └─ for last item, ├─ for others
-	treeConnector := treeBranch
-	if item.IsSubSession {
-		// Sub-session uses its own last-in-group logic
-		if item.IsLastSubSession {
-			treeConnector = subLast
-		} else {
-			treeConnector = subBranch
-		}
-	} else if item.IsLastInGroup {
-		treeConnector = treeLast
-	}
+	// Dense list (v1.0.32): no tree connectors and no selection column. A
+	// session starts in its group header's arrow column with a one-cell tick
+	// in its state color; a sub-session sits two columns in. Hierarchy is
+	// carried by position and by the header's weight.
+	baseIndent := strings.Repeat(treeEmpty, max(0, item.Level-1))
 
 	// Status indicator with consistent sizing
 	var statusIcon string
 	var statusStyle lipgloss.Style
 	switch instStatus {
 	case session.StatusRunning:
-		statusIcon = "●"
+		statusIcon = statusTick
 		statusStyle = SessionStatusRunning
 	case session.StatusWaiting:
-		statusIcon = "●"
+		statusIcon = statusTick
 		statusStyle = SessionStatusWaiting
 	case session.StatusIdle:
-		statusIcon = "○"
+		statusIcon = statusTickIdle
 		statusStyle = SessionStatusIdle
 	case session.StatusError:
-		statusIcon = "✕"
+		statusIcon = "✕" // a shape of its own: readable without color
 		statusStyle = SessionStatusError
 	default:
-		statusIcon = "○"
+		statusIcon = statusTickIdle
 		statusStyle = SessionStatusIdle
 	}
 
@@ -7512,17 +7475,17 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 	switch inst.Flag {
 	case session.FlagUnread:
 		// "Come back to this" bookmark: green dot, bold light-green title
-		statusIcon = "●"
+		statusIcon = statusTick
 		statusStyle = SessionStatusUnread
 		titleStyle = SessionTitleUnread
 	case session.FlagParkedRed:
 		// Hard park: red dot, dim red title at regular weight
-		statusIcon = "●"
+		statusIcon = statusTick
 		statusStyle = SessionStatusParked
 		titleStyle = SessionTitleParkedRed
 	case session.FlagParkedBlue:
 		// Soft hold ("idle waiting"): blue dot, italic dim blue title
-		statusIcon = "●"
+		statusIcon = statusTick
 		statusStyle = SessionStatusParkedBlue
 		titleStyle = SessionTitleParkedBlue
 	case session.FlagSnoozed:
@@ -7534,27 +7497,18 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 		titleStyle = SessionTitleSnoozed
 	}
 
-	// Selection indicator. We deliberately do NOT restyle the status dot here:
-	// keeping its semantic color makes the highlighted row's state readable
-	// (it was previously washed out to the selection colors, hiding parked/
-	// unread/waiting exactly on the row you're looking at).
-	selectionPrefix := " "
+	// Selection: the title takes the selection colors. The tick deliberately
+	// keeps its state color, so the highlighted row's state stays readable.
 	if selected {
-		selectionPrefix = SessionSelectionPrefix.Render("▶")
 		titleStyle = SessionTitleSelStyle
-		// Tree connector also gets selection styling
-		treeStyle = TreeConnectorSelStyle
-		// Rebuild baseIndent with selection styling for sub-sessions
-		if item.IsSubSession && !item.ParentIsLastInGroup {
-			groupIndent := strings.Repeat(treeEmpty, max(0, item.Level-2))
-			baseIndent = groupIndent + " " + treeStyle.Render("│")
-		}
 	}
 
+	// The tick's own right half is the gap before the title; the error mark
+	// fills its cell and needs a space. An emoji (snoozed) is two cells.
 	status := statusStyle.Render(statusIcon)
-	statusSep := " "
-	if lipgloss.Width(statusIcon) > 1 {
-		statusSep = ""
+	statusSep := ""
+	if statusIcon == "✕" {
+		statusSep = " "
 	}
 
 	// Worktree branch badge for sessions running in git worktrees
@@ -7572,10 +7526,11 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 	}
 
 	// Per-session color swatch (only shown for non-default schemes, so default
-	// rows keep their exact alignment).
+	// rows keep their exact alignment). A small square, so it cannot be read
+	// as a second state tick.
 	colorSwatch := ""
 	if cs := session.ColorSchemeByName(inst.ColorScheme); !cs.IsDefault() {
-		colorSwatch = lipgloss.NewStyle().Foreground(lipgloss.Color(cs.Accent)).Render("▍") + " "
+		colorSwatch = lipgloss.NewStyle().Foreground(lipgloss.Color(cs.Accent)).Render("▪") + " "
 	}
 
 	// Right-aligned columns: model+⚡ · turns in 24h · age. A snoozed row
@@ -7584,7 +7539,7 @@ func (h *Home) renderSessionItem(b *strings.Builder, item session.Item, selected
 
 	// Left part: everything up to and including the title. The title is
 	// truncated so the columns keep their place at the right edge.
-	prefix := baseIndent + selectionPrefix + treeStyle.Render(treeConnector) + " " + status + statusSep + colorSwatch
+	prefix := baseIndent + status + statusSep + colorSwatch
 	titleText := inst.Title
 	if h.listRowWidth > 0 {
 		budget := h.listRowWidth - 1 - lipgloss.Width(prefix) - lipgloss.Width(cols) - 1

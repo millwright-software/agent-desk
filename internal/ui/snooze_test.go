@@ -2,11 +2,14 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/millwright-software/agent-desk/internal/session"
 )
@@ -352,5 +355,48 @@ func TestSnoozeFold(t *testing.T) {
 	h.rebuildFlatItems()
 	if got := rows(); got != "GdeGabc" {
 		t.Errorf("all woken: %q, want GdeGabc and no fold row", got)
+	}
+}
+
+// The dense list (v1.0.32): a session row starts with its state tick in the
+// group arrow's column, with no tree connector, no dot and no selection
+// column; a group header starts with its arrow, with no hotkey number.
+func TestDenseListRows(t *testing.T) {
+	a, b, c := inst("a"), inst("b"), inst("c")
+	for i, s := range []*session.Instance{a, b, c} {
+		s.GroupPath, s.Order = "Work", i
+		s.Title = "title-" + s.ID
+	}
+	a.Status, b.Status, c.Status = session.StatusRunning, session.StatusIdle, session.StatusError
+	h := &Home{instances: []*session.Instance{a, b, c}, listRowWidth: 34}
+	h.groupTree = session.NewGroupTree(h.instances)
+	h.rebuildFlatItems()
+
+	var rows []string
+	for i, it := range h.flatItems {
+		var sb strings.Builder
+		h.renderItem(&sb, it, i == 2, i)
+		rows = append(rows, ansi.Strip(strings.TrimRight(sb.String(), "\n")))
+	}
+	if os.Getenv("SHOW_ROWS") != "" {
+		for _, r := range rows {
+			t.Logf("|%s|", r)
+		}
+	}
+	if !strings.HasPrefix(rows[0], "▾ Work") && !strings.HasPrefix(rows[0], "▾ work") {
+		t.Errorf("header %q: want the arrow first, no hotkey number", rows[0])
+	}
+	for i, want := range []string{"▍title-a", "▏title-b", "✕ title-c"} {
+		if got := rows[i+1]; !strings.HasPrefix(got, want) {
+			t.Errorf("row %d: %q, want it to start %q", i+1, got, want)
+		}
+	}
+	for _, r := range rows {
+		if strings.ContainsAny(r, "├└│●○▶") || strings.Contains(r, "1·") {
+			t.Errorf("row %q still carries a connector, dot, selection arrow or hotkey", r)
+		}
+		if w := lipgloss.Width(r); w > 34 {
+			t.Errorf("row %q is %d wide, over the list's 34", r, w)
+		}
 	}
 }
