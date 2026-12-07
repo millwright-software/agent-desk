@@ -11,6 +11,8 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+## [1.0.32] - 2026-12-07
+
 ### Fixed
 
 - **A second window can no longer erase a group the first one doesn't know about.** Every group save (and every expand or collapse is one) cleared the groups table and rewrote it from that window's own list, so a group created in another window was deleted, and a renamed or reordered one reverted. Group saves now only add and update; a group is deleted from the store only when it was deleted or renamed in the window doing the save.
