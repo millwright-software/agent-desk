@@ -1,0 +1,22 @@
+{
+  "name": "agent-desk",
+  "owner": {
+    "name": "Millwright Software",
+    "email": "249657134+millwright-software@users.noreply.github.com"
+  },
+  "metadata": {
+    "description": "Skills for managing AI coding agent sessions with agent-desk CLI",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "agent-desk",
+      "description": "Complete guide for managing AI coding agent sessions via agent-desk CLI - session lifecycle, MCP management, groups, profiles, and automation",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/agent-desk"
+      ]
+    }
+  ]
+}

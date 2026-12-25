@@ -1,0 +1,59 @@
+# Binaries
+bin/
+build/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/agent-desk
+
+# Test binary
+*.test
+
+# Output of go coverage tool
+*.out
+
+# Dependency directories
+vendor/
+
+# Go workspace file
+go.work
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local config
+.env
+.env.local
+
+# Agent Desk data (for development)
+.agent-desk/
+
+# VS Code extensions data
+.serena/
+
+# Personal/local files
+.mcp.json
+.playwright-mcp/
+*.screenstudio/
+
+.worktrees
+agent-desk-test
+
+# goreleaser build output — 24MB of archives, rebuilt on every release.
+dist/
+
+# The working board — local only, not project history.
+td.md
+
+# Upstream demo media (130MB). Not referenced by the README.
+demos/

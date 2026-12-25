@@ -1,0 +1,349 @@
+package ui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/millwright-software/agent-desk/internal/session"
+)
+
+// ClaudeOptionsPanel is a UI panel for Claude-specific launch options
+// Used in NewDialog
+type ClaudeOptionsPanel struct {
+	// Session mode: 0=new, 1=continue, 2=resume
+	sessionMode int
+	// Resume session ID input (only for mode=resume)
+	resumeIDInput textinput.Model
+	// Checkbox states
+	skipPermissions bool
+	useChrome       bool
+	useTeammateMode bool
+	// Focus tracking
+	focusIndex int
+	// Total number of focusable elements
+	focusCount int
+}
+
+// Focus indices for NewDialog mode:
+// 0: Session mode (radio)
+// 1: Resume ID input (only when mode=resume)
+// 2: Skip permissions checkbox
+// 3: Chrome checkbox
+
+// NewClaudeOptionsPanel creates a new panel for NewDialog
+func NewClaudeOptionsPanel() *ClaudeOptionsPanel {
+	resumeInput := textinput.New()
+	resumeInput.Placeholder = "session_id..."
+	resumeInput.CharLimit = 64
+	resumeInput.Width = 30
+
+	return &ClaudeOptionsPanel{
+		sessionMode:   0, // new
+		resumeIDInput: resumeInput,
+		focusCount:    5, // Will adjust dynamically
+	}
+}
+
+// SetDefaults applies default values from config
+func (p *ClaudeOptionsPanel) SetDefaults(config *session.UserConfig) {
+	if config != nil {
+		p.skipPermissions = config.Claude.GetDangerousMode()
+	}
+}
+
+// Focus sets focus to this panel
+func (p *ClaudeOptionsPanel) Focus() {
+	p.focusIndex = 0
+	p.updateInputFocus()
+}
+
+// Blur removes focus from this panel
+func (p *ClaudeOptionsPanel) Blur() {
+	p.focusIndex = -1
+	p.resumeIDInput.Blur()
+}
+
+// IsFocused returns true if any element in the panel has focus
+func (p *ClaudeOptionsPanel) IsFocused() bool {
+	return p.focusIndex >= 0
+}
+
+// AtTop returns true if focus is on the first element
+func (p *ClaudeOptionsPanel) AtTop() bool {
+	return p.focusIndex <= 0
+}
+
+// GetOptions returns current options as ClaudeOptions
+func (p *ClaudeOptionsPanel) GetOptions() *session.ClaudeOptions {
+	opts := &session.ClaudeOptions{
+		SkipPermissions: p.skipPermissions,
+		UseChrome:       p.useChrome,
+		UseTeammateMode: p.useTeammateMode,
+	}
+
+	switch p.sessionMode {
+	case 0:
+		opts.SessionMode = "new"
+	case 1:
+		opts.SessionMode = "continue"
+	case 2:
+		opts.SessionMode = "resume"
+		opts.ResumeSessionID = p.resumeIDInput.Value()
+	}
+
+	return opts
+}
+
+// SummaryView returns a compact one-line summary of current options.
+func (p *ClaudeOptionsPanel) SummaryView() string {
+	var parts []string
+
+	switch p.sessionMode {
+	case 1:
+		parts = append(parts, "continue")
+	case 2:
+		parts = append(parts, "resume")
+	}
+
+	if p.skipPermissions {
+		parts = append(parts, "skip-perms")
+	}
+	if p.useChrome {
+		parts = append(parts, "chrome")
+	}
+	if p.useTeammateMode {
+		parts = append(parts, "teammate")
+	}
+
+	if len(parts) == 0 {
+		return "defaults"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// Update handles key events
+func (p *ClaudeOptionsPanel) Update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "up":
+			p.focusIndex--
+			if p.focusIndex < 0 {
+				p.focusIndex = p.getFocusCount() - 1
+			}
+			p.updateInputFocus()
+			return nil
+
+		case "down", "tab":
+			p.focusIndex++
+			if p.focusIndex >= p.getFocusCount() {
+				p.focusIndex = 0
+			}
+			p.updateInputFocus()
+			return nil
+
+		case "shift+tab":
+			p.focusIndex--
+			if p.focusIndex < 0 {
+				p.focusIndex = p.getFocusCount() - 1
+			}
+			p.updateInputFocus()
+			return nil
+
+		case " ":
+			// Don't intercept space when focused on a text input
+			if p.isResumeInputFocused() {
+				break // Let it fall through to text input handling
+			}
+			// Toggle checkbox or radio at current focus
+			p.handleSpaceKey()
+			return nil
+
+		case "left", "right":
+			// For session mode radio buttons
+			if p.focusIndex == 0 {
+				if msg.String() == "left" {
+					p.sessionMode--
+					if p.sessionMode < 0 {
+						p.sessionMode = 2
+					}
+				} else {
+					p.sessionMode = (p.sessionMode + 1) % 3
+				}
+				return nil
+			}
+		}
+	}
+
+	// Update text inputs if focused
+	if p.isResumeInputFocused() {
+		var cmd tea.Cmd
+		p.resumeIDInput, cmd = p.resumeIDInput.Update(msg)
+		return cmd
+	}
+
+	return nil
+}
+
+// handleSpaceKey handles space key for toggling checkboxes/radios
+func (p *ClaudeOptionsPanel) handleSpaceKey() {
+	switch p.getFocusType() {
+	case "sessionMode":
+		// Cycle through modes on space
+		p.sessionMode = (p.sessionMode + 1) % 3
+	case "skipPermissions":
+		p.skipPermissions = !p.skipPermissions
+	case "chrome":
+		p.useChrome = !p.useChrome
+	case "teammateMode":
+		p.useTeammateMode = !p.useTeammateMode
+	}
+}
+
+// getFocusType returns what type of element is currently focused
+func (p *ClaudeOptionsPanel) getFocusType() string {
+	idx := p.focusIndex
+	// 0: session mode
+	if idx == 0 {
+		return "sessionMode"
+	}
+	// 1: resume input (only if mode == resume)
+	if p.sessionMode == 2 {
+		if idx == 1 {
+			return "resumeInput"
+		}
+		idx-- // Adjust for missing resume input
+	}
+	// 2: skip permissions
+	if idx == 1 {
+		return "skipPermissions"
+	}
+	// 3: chrome
+	if idx == 2 {
+		return "chrome"
+	}
+	// 4: teammate mode
+	if idx == 3 {
+		return "teammateMode"
+	}
+	return ""
+}
+
+// getFocusCount returns the number of focusable elements
+func (p *ClaudeOptionsPanel) getFocusCount() int {
+	count := 4 // session mode, skip, chrome, teammate
+	if p.sessionMode == 2 {
+		count++ // resume input
+	}
+	return count
+}
+
+// isResumeInputFocused returns true if resume input is focused
+func (p *ClaudeOptionsPanel) isResumeInputFocused() bool {
+	return p.sessionMode == 2 && p.focusIndex == 1
+}
+
+// updateInputFocus updates which text input has focus
+func (p *ClaudeOptionsPanel) updateInputFocus() {
+	p.resumeIDInput.Blur()
+
+	if p.isResumeInputFocused() {
+		p.resumeIDInput.Focus()
+	}
+}
+
+// View renders the options panel
+func (p *ClaudeOptionsPanel) View() string {
+	labelStyle := lipgloss.NewStyle().Foreground(ColorText)
+	activeStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
+	dimStyle := lipgloss.NewStyle().Foreground(ColorComment)
+	headerStyle := lipgloss.NewStyle().Foreground(ColorComment)
+
+	return p.viewNewMode(labelStyle, activeStyle, dimStyle, headerStyle)
+}
+
+// viewNewMode renders options for NewDialog
+func (p *ClaudeOptionsPanel) viewNewMode(labelStyle, activeStyle, dimStyle, headerStyle lipgloss.Style) string {
+	var content string
+	content += headerStyle.Render("─ Claude Options ─") + "\n"
+
+	// Session mode radio buttons
+	focusIdx := 0
+	radioLabel := "  Session: "
+	if p.focusIndex == focusIdx {
+		radioLabel = activeStyle.Render("▶ Session: ")
+	}
+	content += radioLabel
+	content += p.renderRadio("New", p.sessionMode == 0, p.focusIndex == focusIdx) + "  "
+	content += p.renderRadio("Continue", p.sessionMode == 1, p.focusIndex == focusIdx) + "  "
+	content += p.renderRadio("Resume", p.sessionMode == 2, p.focusIndex == focusIdx) + "\n"
+	focusIdx++
+
+	// Resume ID input (only if resume mode)
+	if p.sessionMode == 2 {
+		if p.focusIndex == focusIdx {
+			content += activeStyle.Render("    ▶ ID: ") + p.resumeIDInput.View() + "\n"
+		} else {
+			content += "      ID: " + p.resumeIDInput.View() + "\n"
+		}
+		focusIdx++
+	}
+
+	// Skip permissions checkbox
+	content += renderCheckboxLine("Skip permissions", p.skipPermissions, p.focusIndex == focusIdx)
+	focusIdx++
+
+	// Chrome checkbox
+	content += renderCheckboxLine("Chrome mode", p.useChrome, p.focusIndex == focusIdx)
+	focusIdx++
+
+	// Teammate mode checkbox
+	content += renderCheckboxLine("Teammate mode", p.useTeammateMode, p.focusIndex == focusIdx)
+
+	return content
+}
+
+// renderCheckboxMark renders a checkbox mark [x] or [ ] with consistent styling.
+// Shared across all tool option panels for visual consistency.
+func renderCheckboxMark(checked, focused bool) string {
+	style := lipgloss.NewStyle()
+	if focused {
+		style = style.Foreground(ColorAccent).Bold(true)
+	}
+	if checked {
+		return style.Render("[x]")
+	}
+	return style.Render("[ ]")
+}
+
+// renderCheckboxLine renders a complete checkbox line with label, matching Claude options panel style.
+// Used by Gemini and Codex options in NewDialog for visual consistency with Claude.
+func renderCheckboxLine(label string, checked, focused bool) string {
+	activeStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
+	labelStyle := lipgloss.NewStyle().Foreground(ColorText)
+
+	cb := renderCheckboxMark(checked, focused)
+	if focused {
+		return activeStyle.Render("▶ ") + cb + " " + label + "\n"
+	}
+	return "  " + cb + " " + labelStyle.Render(label) + "\n"
+}
+
+// renderRadio renders a radio button (•) or ( )
+func (p *ClaudeOptionsPanel) renderRadio(label string, selected, focused bool) string {
+	style := lipgloss.NewStyle()
+	if focused && selected {
+		style = style.Foreground(ColorAccent).Bold(true)
+	} else if selected {
+		style = style.Foreground(ColorCyan)
+	} else {
+		style = style.Foreground(ColorComment)
+	}
+
+	if selected {
+		return style.Render("(•) " + label)
+	}
+	return style.Render("( ) " + label)
+}
