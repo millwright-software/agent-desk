@@ -216,8 +216,10 @@ func TestSnoozeDialogPicks(t *testing.T) {
 	d.Show("sid", "notes")
 	first := d.suggestions[0]
 	d, msg = pick(t, d)
-	if !msg.until.Equal(first.At) {
-		t.Errorf("empty enter should pick %q, got %v", first.Label, msg.until)
+	// By label: the first row's time is rounded to the quarter hour and is
+	// rebuilt on Enter, so a quarter mark passing mid-test would move it.
+	if msg.pick != first.Label {
+		t.Errorf("empty enter should pick %q, got %q at %v", first.Label, msg.pick, msg.until)
 	}
 
 	// ↓ walks the list; ↑ from the top returns to the field; typing returns too.
@@ -414,7 +416,7 @@ func TestArchive(t *testing.T) {
 	for i, s := range []*session.Instance{a, b, c} {
 		s.GroupPath, s.Order = "Work", i
 	}
-	h := &Home{instances: []*session.Instance{a, b, c}}
+	h := &Home{instances: []*session.Instance{a, b, c}, apollo: true} // the panels: one collection
 	h.groupTree = session.NewGroupTree(h.instances)
 
 	rows := pickerRows(time.Now())
@@ -440,21 +442,21 @@ func TestArchive(t *testing.T) {
 			keys = append(keys, it.Path)
 		}
 	}
-	if len(keys) != 2 || keys[0] != session.SnoozeFoldKey || keys[1] != session.ArchiveFoldKey {
-		t.Fatalf("folds: %q, want Snoozed then Archived", keys)
+	if len(keys) != 1 || keys[0] != session.SnoozeFoldKey {
+		t.Fatalf("folds: %q, want one collection for snoozed and archived", keys)
 	}
 	if got := h.groupTree.LiveSessionCountForGroup("Work"); got != 1 {
 		t.Errorf("live count: %d, want 1 (c)", got)
 	}
-	if h.foldKeyFor(a) != session.ArchiveFoldKey || h.foldKeyFor(b) != session.SnoozeFoldKey {
-		t.Error("each folded session reports its own fold")
+	if h.foldKeyFor(a) != session.SnoozeFoldKey || h.foldKeyFor(b) != session.SnoozeFoldKey {
+		t.Error("archived and snoozed share the one collection")
 	}
 
-	// Open only the archive: a shows under it, in its own group still.
-	h.setSnoozeFold(session.ArchiveFoldKey, true)
-	last := h.flatItems[len(h.flatItems)-1]
-	if last.Session != a || last.Path != "Work" || a.GroupPath != "Work" {
-		t.Errorf("open archive: last row %+v, want a, still in Work", last)
+	// Open it: b (dated) first, then a (no date), each in its own group still.
+	h.setSnoozeFold(session.SnoozeFoldKey, true)
+	n := len(h.flatItems)
+	if h.flatItems[n-2].Session != b || h.flatItems[n-1].Session != a || a.GroupPath != "Work" {
+		t.Errorf("open collection: want b then a, a still in Work")
 	}
 
 	// u brings it back.
@@ -467,5 +469,36 @@ func TestArchive(t *testing.T) {
 		if it.Type == session.ItemTypeSnoozeFold && it.Path == session.ArchiveFoldKey {
 			t.Error("the Archived row should be gone once it is empty")
 		}
+	}
+}
+
+// Typed digits are a time, never a ladder row: "3" with "In 3 hours" on
+// screen means 3 o'clock.
+func TestSnoozeDigitsAreATime(t *testing.T) {
+	d := NewSnoozeDialog()
+	d.SetSize(100, 40)
+	d.Show("sid", "notes")
+	for _, r := range "3pm" {
+		d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	at, label, err := d.resolve(time.Now())
+	if err != nil || label != "typed" || at.Hour() != 15 {
+		t.Errorf("typed 3pm resolved to %v %q %v, want 3pm typed", at, label, err)
+	}
+	if rows := d.filtered(); len(rows) != 0 {
+		t.Errorf("digits should not match a row, got %d", len(rows))
+	}
+}
+
+// Digits that are not a time still find their row: "in 2 days".
+func TestSnoozeDigitsThatAreNotATime(t *testing.T) {
+	d := NewSnoozeDialog()
+	d.SetSize(100, 40)
+	d.Show("sid", "notes")
+	for _, r := range "in 2 days" {
+		d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if _, label, err := d.resolve(time.Now()); err != nil || label != "In 2 days" {
+		t.Errorf("\"in 2 days\" resolved to %q (%v), want the In 2 days row", label, err)
 	}
 }

@@ -18,6 +18,9 @@ const (
 	ConfirmQuitWithPool
 	ConfirmCreateDirectory
 	ConfirmInstallHooks
+	ConfirmRestartFresh // R: one session onto a fresh tmux session
+	ConfirmRestartAll   // R twice: every session, on a fresh tmux server
+	ConfirmRestartMenu  // Shift+R: resume all, restart tmux, or this session
 )
 
 // ConfirmDialog handles confirmation for destructive actions
@@ -82,6 +85,34 @@ func (c *ConfirmDialog) ShowCreateDirectory(path, sessionName, command, groupPat
 }
 
 // ShowInstallHooks shows confirmation for installing Claude Code hooks
+// ShowRestartFresh asks before moving one session onto a fresh tmux session.
+func (c *ConfirmDialog) ShowRestartFresh(sessionID, sessionName string) {
+	c.visible = true
+	c.confirmType = ConfirmRestartFresh
+	c.targetID = sessionID
+	c.targetName = sessionName
+}
+
+// ShowRestartMenu is Shift+R on the panels: resume every session that is
+// not running, restart tmux for all, or this one session. dead is how many
+// sessions resume-all would reconnect.
+func (c *ConfirmDialog) ShowRestartMenu(sessionID, sessionName string, dead int) {
+	c.visible = true
+	c.confirmType = ConfirmRestartMenu
+	c.targetID = sessionID
+	c.targetName = sessionName
+	c.mcpCount = dead
+}
+
+// ShowRestartAll asks before restarting every live session on a fresh tmux
+// server; count is how many will restart.
+func (c *ConfirmDialog) ShowRestartAll(count int) {
+	c.visible = true
+	c.confirmType = ConfirmRestartAll
+	c.targetID = ""
+	c.targetName = fmt.Sprint(count)
+}
+
 func (c *ConfirmDialog) ShowInstallHooks() {
 	c.visible = true
 	c.confirmType = ConfirmInstallHooks
@@ -259,6 +290,47 @@ func (c *ConfirmDialog) View() string {
 		escHint := lipgloss.NewStyle().
 			Foreground(ColorTextDim).
 			Render("(Esc to skip)")
+		buttons = lipgloss.JoinHorizontal(lipgloss.Center, buttonYes, "  ", buttonNo, "  ", escHint)
+
+	case ConfirmRestartMenu:
+		title = "Restart or reconnect"
+		key := lipgloss.NewStyle().Foreground(ColorYellow).Bold(true)
+		this := c.targetName
+		if this == "" {
+			this = "(no session selected)"
+		}
+		warning = key.Render("a") + fmt.Sprintf("  Resume all: reconnect the %d not running (running ones stay as they are)", c.mcpCount) + "\n" +
+			key.Render("t") + "  Restart tmux: every session on a fresh tmux server, once all are idle\n" +
+			key.Render("s") + "  This session: " + this
+		details = "Esc to cancel"
+		borderColor = ColorYellow
+
+	case ConfirmRestartFresh, ConfirmRestartAll:
+		if c.confirmType == ConfirmRestartFresh {
+			title = "Restart on a fresh tmux session?"
+			warning = fmt.Sprintf("  \"%s\"", c.targetName)
+			details = "• Waits until its agent is idle (a question or permission prompt open over 15 minutes does not hold it)\n• Closes its tmux session and opens a new one named after its title\n• Resumes the same conversation (what was on screen is not kept)"
+		} else {
+			title = "Restart ALL sessions on a fresh tmux server?"
+			warning = fmt.Sprintf("  %s live sessions, this one included", c.targetName)
+			details = "• Waits until every agent is idle (a question or permission prompt open over 15 minutes does not hold it)\n• Shuts the tmux server down and starts a fresh one\n• Resumes every conversation, each under its current title\n• What was on screen in each is not kept"
+		}
+		borderColor = ColorYellow
+		buttonYes := lipgloss.NewStyle().
+			Foreground(ColorBg).
+			Background(ColorYellow).
+			Padding(0, 2).
+			Bold(true).
+			Render("y Restart")
+		buttonNo := lipgloss.NewStyle().
+			Foreground(ColorBg).
+			Background(ColorAccent).
+			Padding(0, 2).
+			Bold(true).
+			Render("n Cancel")
+		escHint := lipgloss.NewStyle().
+			Foreground(ColorTextDim).
+			Render("(Esc to cancel)")
 		buttons = lipgloss.JoinHorizontal(lipgloss.Center, buttonYes, "  ", buttonNo, "  ", escHint)
 	}
 

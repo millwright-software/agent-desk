@@ -83,6 +83,10 @@ type GroupTree struct {
 	// folds were per group through v1.0.29; other keys are ignored.)
 	SnoozeOpen map[string]bool
 
+	// MergeArchive draws snoozed and archived as one collection (the Apollo
+	// panels); false keeps the classic list's two folds, Snoozed then Archived.
+	MergeArchive bool
+
 	// removed holds the paths of groups this tree deleted or renamed away
 	// since the last save. Saves are upsert-only (other windows' groups must
 	// survive them), so a group that is really gone has to be named for the
@@ -564,7 +568,6 @@ func (t *GroupTree) flatten(all bool) []Item {
 		}
 	}
 
-	// Snoozed first (soonest wake first), then Archived (list order).
 	emitFold := func(key string, entries []foldEntry) {
 		if len(entries) == 0 {
 			return
@@ -577,7 +580,7 @@ func (t *GroupTree) flatten(all bool) []Item {
 			SnoozedCount:   len(entries),
 			SnoozeFoldOpen: open,
 		}
-		if key == SnoozeFoldKey {
+		if key == SnoozeFoldKey && entries[0].inst.Flag == FlagSnoozed {
 			fold.SnoozeNextWake = entries[0].inst.SnoozeUntil
 		}
 		items = append(items, fold)
@@ -610,8 +613,15 @@ func (t *GroupTree) flatten(all bool) []Item {
 			}
 		}
 	}
-	emitFold(SnoozeFoldKey, snoozed)
-	emitFold(ArchiveFoldKey, archived)
+	// On the panels, one collection at the bottom (archived is a snooze with
+	// no wake date): the dated ones soonest first, then the undated. On the
+	// classic list, two folds.
+	if t.MergeArchive {
+		emitFold(SnoozeFoldKey, append(snoozed, archived...))
+	} else {
+		emitFold(SnoozeFoldKey, snoozed)
+		emitFold(ArchiveFoldKey, archived)
+	}
 
 	return items
 }
@@ -661,38 +671,40 @@ func (t *GroupTree) CollapseGroup(path string) {
 
 // MoveGroupUp moves a group up in the order (only within siblings at same level)
 func (t *GroupTree) MoveGroupUp(path string) {
-	parentPath := getParentPath(path)
-
-	for i, g := range t.GroupList {
-		if g.Path == path && i > 0 {
-			// Only swap if previous item is a sibling (same parent)
-			prevParent := getParentPath(t.GroupList[i-1].Path)
-			if prevParent == parentPath {
-				t.GroupList[i], t.GroupList[i-1] = t.GroupList[i-1], t.GroupList[i]
-				t.GroupList[i].Order = i
-				t.GroupList[i-1].Order = i - 1
-			}
-			break
-		}
-	}
+	t.moveGroup(path, -1)
 }
 
 // MoveGroupDown moves a group down in the order (only within siblings at same level)
 func (t *GroupTree) MoveGroupDown(path string) {
-	parentPath := getParentPath(path)
+	t.moveGroup(path, 1)
+}
 
-	for i, g := range t.GroupList {
-		if g.Path == path && i < len(t.GroupList)-1 {
-			// Only swap if next item is a sibling (same parent)
-			nextParent := getParentPath(t.GroupList[i+1].Path)
-			if nextParent == parentPath {
-				t.GroupList[i], t.GroupList[i+1] = t.GroupList[i+1], t.GroupList[i]
-				t.GroupList[i].Order = i
-				t.GroupList[i+1].Order = i + 1
-			}
-			break
+// moveGroup swaps a group with its neighbor among its siblings, then numbers
+// every sibling by its place. Numbering them all matters: groups that were
+// never moved all sit at order 0 and sort by name, so swapping only two
+// orders could leave the pair where it was.
+func (t *GroupTree) moveGroup(path string, dir int) {
+	parent := getParentPath(path)
+	var sibs []*Group
+	at := -1
+	for _, g := range t.GroupList {
+		if getParentPath(g.Path) != parent || getRootPath(g.Path) == SnoozedGroupPath {
+			continue
 		}
+		if g.Path == path {
+			at = len(sibs)
+		}
+		sibs = append(sibs, g)
 	}
+	to := at + dir
+	if at < 0 || to < 0 || to >= len(sibs) {
+		return
+	}
+	sibs[at], sibs[to] = sibs[to], sibs[at]
+	for i, g := range sibs {
+		g.Order = i
+	}
+	t.rebuildGroupList()
 }
 
 // displaySessionPeer reports whether b sits at the same tier as a in the

@@ -77,6 +77,22 @@ Each session shows what its agent is doing:
 Claude sessions read the session hook and transcript, so the status is exact and includes the current model.
 Other tools fall back to output patterns and tmux activity.
 
+### Two screens
+
+The same program opens two ways:
+
+```bash
+agent-desk            # the classic list, with a preview pane
+agent-desk --apollo   # the Apollo panels: a lamp per session, a panel per group
+agent-apollo          # the same as --apollo (installed by the Homebrew cask)
+```
+
+`` ` `` (backtick) switches between them at any time. Installed another way, `ln -s "$(command -v agent-desk)" ~/bin/agent-apollo` (any folder on your PATH) gives you the `agent-apollo` command.
+
+The classic list behaves as it always has; the keys below are the panels' own.
+
+On the Apollo panels, lit lamps are one line each (the name and how long since it was active, the color giving the state); `c` expands the selected one. `f` folds a lamp to a button, `s` snoozes it, and `Shift+R` opens a menu to reconnect every session that is not running, restart tmux for all of them, or restart one. Inside a session opened from the panels, `Shift+←`/`→` cycle the open lamps of its group, `Shift+↑`/`↓` move between groups, `Option+S` snoozes it and `Option+M` cycles its mark (on keyboard layouts where Option+S or Option+M types a letter, use the board's `s` and `u` instead). `?` lists every key; `documentation/apollo-key.svg` is a one-page key.
+
 ## Worktrees
 
 Each session can run in its own git worktree and branch.

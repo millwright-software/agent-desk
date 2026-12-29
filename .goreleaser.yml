@@ -102,3 +102,7 @@ homebrew_casks:
     directory: Casks
     homepage: "https://github.com/millwright-software/agent-desk"
     description: "Terminal session manager for AI coding agents"
+    # The same program a second time as `agent-apollo`: started under that
+    # name it opens the Apollo panels, as `agent-desk` the classic list.
+    custom_block: |
+      binary "agent-desk", target: "agent-apollo"

@@ -84,6 +84,14 @@ func (d *SnoozeDialog) filtered() []session.SnoozePreset {
 	if q == "" {
 		return d.suggestions
 	}
+	// Typed digits are a time ("3" is 3pm, "fri 2"), never a row's label:
+	// the ladder's labels have numbers in them ("In 3 hours"), and a match
+	// would win over the time you meant.
+	if strings.ContainsAny(q, "0123456789") {
+		if _, err := session.ParseSnooze(q, time.Now()); err == nil {
+			return nil
+		} // not a time ("in 2 days"): the rows may still match it
+	}
 	var out []session.SnoozePreset
 	for _, p := range d.suggestions {
 		if strings.Contains(strings.ToLower(p.Label), q) {
@@ -95,7 +103,7 @@ func (d *SnoozeDialog) filtered() []session.SnoozePreset {
 
 // resolve returns what Enter would pick right now: the highlighted row; else
 // the first suggestion still matching the typed text (what is on screen
-// wins: "week" means the Later this week row, not a parse of the word);
+// wins: "week" means the In 1 week row, not a parse of the word);
 // else the typed text as a time. The second return is the tally label.
 func (d *SnoozeDialog) resolve(now time.Time) (time.Time, string, error) {
 	rows := d.filtered()
@@ -159,7 +167,7 @@ func (d *SnoozeDialog) Update(msg tea.KeyMsg) (*SnoozeDialog, tea.Cmd) {
 	return d, cmd
 }
 
-// pickerRows is the week's landmarks plus Archive as the last row: a zero
+// pickerRows is the snooze ladder plus Archive as the last row: a zero
 // wake time, which the home view reads as "put away, no wake".
 func pickerRows(now time.Time) []session.SnoozePreset {
 	return append(session.SnoozeSuggestions(now), session.SnoozePreset{Label: session.ArchiveLabel})

@@ -117,6 +117,13 @@ type Instance struct {
 	// session at once until each is re-read. The round-robin keeps it fresh.
 	lastLogActivityAt time.Time
 
+	// lastTurnAt is the timestamp of the newest conversation record (a user
+	// or assistant entry) in the transcript's tail. It is the better signal:
+	// Claude Code also appends housekeeping records (title, mode, owner) to
+	// every transcript at once, which moves the file's mtime for sessions
+	// nobody touched. Zero until a tail read finds a turn.
+	lastTurnAt time.Time
+
 	// JSONL tail-read cache: skip re-reading if file hasn't grown
 	lastJSONLSize int64
 	lastJSONLPath string
@@ -221,6 +228,9 @@ func (inst *Instance) GetLastActivityTime() time.Time {
 	// per-tick prompt reads. It reflects real conversation turns (not pane
 	// redraws/spinners) and survives TUI restarts. Available for Claude and
 	// Gemini; other tools fall through to the tmux/attach chain below.
+	if !inst.lastTurnAt.IsZero() {
+		return inst.lastTurnAt // the last real turn, not a housekeeping write
+	}
 	if !inst.lastLogActivityAt.IsZero() {
 		return inst.lastLogActivityAt
 	}
@@ -2493,7 +2503,9 @@ func (i *Instance) readJSONLTail(path string) string {
 	}
 
 	// File changed or new file - read the tail
-	const tailSize int64 = 32 * 1024 // 32KB
+	// Wide enough that the last real turn is in it even after a run of
+	// housekeeping records or one large tool result.
+	const tailSize int64 = 256 * 1024
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -2524,6 +2536,9 @@ func (i *Instance) readJSONLTail(path string) string {
 
 	if model := parseClaudeModel(data); model != "" {
 		i.cachedModel = model
+	}
+	if t := lastTurnTimeIn(data); !t.IsZero() {
+		i.lastTurnAt = t
 	}
 	i.lastJSONLPath = path
 	i.lastJSONLSize = size
@@ -2609,6 +2624,31 @@ func countRecentTurnsIn(data []byte, since time.Time) int {
 		}
 	}
 	return count
+}
+
+// lastTurnTimeIn returns the timestamp of the newest user or assistant
+// record in a transcript tail, or zero if there is none. Records without a
+// timestamp (titles, modes, owners) and other types are passed over.
+func lastTurnTimeIn(data []byte) time.Time {
+	type entry struct {
+		Type      string    `json:"type"`
+		Timestamp time.Time `json:"timestamp"`
+	}
+	lines := bytes.Split(data, []byte{'\n'})
+	for n := len(lines) - 1; n >= 0; n-- {
+		line := bytes.TrimSpace(lines[n])
+		if len(line) == 0 {
+			continue
+		}
+		var e entry
+		if err := json.Unmarshal(line, &e); err != nil || e.Timestamp.IsZero() {
+			continue
+		}
+		if e.Type == "user" || e.Type == "assistant" {
+			return e.Timestamp.Local()
+		}
+	}
+	return time.Time{}
 }
 
 // getGeminiLastResponse extracts the last assistant message from Gemini's JSON file
@@ -3390,6 +3430,139 @@ func persistAcknowledged(id string, ack bool) {
 }
 
 // SyncTmuxDisplayName updates the tmux status bar to reflect the current title.
+// RenameTmux renames the tmux session after the current title, live (its
+// unique suffix stays). A session without a tmux session is left alone.
+func (i *Instance) RenameTmux() error {
+	t := i.GetTmuxSession()
+	if t == nil {
+		return nil
+	}
+	return t.Rename(i.Title)
+}
+
+// AtPrompt reports an agent stopped mid-turn on a question or a permission
+// prompt: it shows as waiting, but a restart would cut the turn off.
+func (i *Instance) AtPrompt() bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	// A prompt dismissed with Esc fires no further hook, so an old one
+	// stops counting: a restart must not wait on it for ever.
+	return i.hookStatus == "waiting" && HookEventIsPrompt(i.hookEvent) &&
+		time.Since(i.hookLastUpdate) < 15*time.Minute
+}
+
+// SyncClaudeSessionForRestart reads the conversation id from disk while the
+// pane is still alive (a /clear may have started a new one).
+func (i *Instance) SyncClaudeSessionForRestart() {
+	if i.Tool == "claude" && i.shouldSyncFromDiskOnRestart() {
+		i.syncClaudeSessionFromDisk()
+	}
+}
+
+// RestartFresh moves a Claude session onto a brand-new tmux session named
+// after its current title and resumes the same conversation. The caller
+// waits until the agent is idle. In order: the conversation id is read while
+// the old pane is alive (refused if there is none, so nothing comes back
+// blank); the old session is closed with Kill (its agent made to stop) and
+// dropped from the exists-cache; the new one is built directly, never
+// re-reading the id once the old pane is gone.
+func (i *Instance) RestartFresh() error {
+	if i.Tool != "claude" {
+		return fmt.Errorf("%s: a fresh restart is for Claude sessions", i.Title)
+	}
+	i.SyncClaudeSessionForRestart()
+	if i.ClaudeSessionID == "" {
+		return fmt.Errorf("%s has no conversation id to resume, so it was left as it is", i.Title)
+	}
+	if t := i.GetTmuxSession(); t != nil {
+		if t.Exists() {
+			if err := t.Kill(); err != nil {
+				return fmt.Errorf("closing the old tmux session: %w", err)
+			}
+		}
+		tmux.ForgetSessionInCache(t.Name)
+	}
+	return i.recreateClaude()
+}
+
+// RestartOnFreshServer brings a Claude session back after the whole tmux
+// server was shut down (restart-all). Its conversation id was read before
+// the shutdown; it is not read again, since with the panes gone a read could
+// pick up a sibling session's conversation in the same folder.
+func (i *Instance) RestartOnFreshServer() error {
+	if i.Tool != "claude" || i.ClaudeSessionID == "" {
+		return fmt.Errorf("%s has no conversation id to resume", i.Title)
+	}
+	if t := i.GetTmuxSession(); t != nil {
+		tmux.ForgetSessionInCache(t.Name)
+	}
+	return i.recreateClaude()
+}
+
+// RestartAllOnFreshServer is restart-all's core: every session's id is read
+// while its pane is alive, each session is closed with Kill (its agent made
+// to stop), the tmux server is shut down, and each comes back resumed on a
+// fresh one. It never stops partway once a session has been closed: an
+// emptied server exits by itself, so a kill-server that finds no server is
+// not a failure. killServer is a parameter so a test can watch it.
+func RestartAllOnFreshServer(insts []*Instance, killServer func() error) (done []*Instance, errs []string) {
+	for _, inst := range insts {
+		inst.SyncClaudeSessionForRestart()
+	}
+	for _, inst := range insts {
+		if t := inst.GetTmuxSession(); t != nil {
+			_ = t.Kill()
+		}
+	}
+	if err := killServer(); err != nil && exec.Command("tmux", "list-sessions").Run() == nil {
+		errs = append(errs, "the tmux server would not shut down ("+err.Error()+"); sessions come back on it")
+	}
+	tmux.RefreshSessionCache()
+	for _, inst := range insts {
+		if err := inst.RestartOnFreshServer(); err != nil {
+			errs = append(errs, inst.Title+": "+err.Error())
+			continue
+		}
+		done = append(done, inst)
+	}
+	return done, errs
+}
+
+// recreateClaude starts a new tmux session named after the title, running
+// claude --resume on the stored conversation (Restart's recreate path, for
+// Claude with a known id).
+func (i *Instance) recreateClaude() error {
+	if !i.SkipMCPRegenerate { // as Restart does: the socket pool, if any
+		if err := i.regenerateMCPConfig(); err != nil {
+			mcpLog.Warn("mcp_config_regen_failed", slog.String("error", err.Error()))
+		}
+	}
+	i.SkipMCPRegenerate = false
+	t := tmux.NewSession(i.Title, i.ProjectPath)
+	t.InstanceID = i.ID
+	t.SetInjectStatusLine(GetTmuxSettings().GetInjectStatusLine())
+	applyColorSchemeToTmux(t, i.ColorScheme)
+	command, err := i.applyWrapper(i.buildClaudeResumeCommand())
+	if err != nil {
+		return err
+	}
+	if tmuxCfg := GetTmuxSettings(); len(tmuxCfg.Options) > 0 {
+		t.OptionOverrides = tmuxCfg.Options
+	}
+	if err := t.Start(command); err != nil {
+		i.Status = StatusError
+		return fmt.Errorf("failed to start the fresh tmux session: %w", err)
+	}
+	i.tmuxSession = t
+	i.loadCustomPatternsFromConfig() // onto the new session
+	if err := t.SetEnvironment("AGENTDESK_INSTANCE_ID", i.ID); err != nil {
+		sessionLog.Warn("set_instance_id_failed", slog.String("error", err.Error()))
+	}
+	i.CaptureLoadedMCPs()
+	i.Status = StatusWaiting
+	return nil
+}
+
 func (i *Instance) SyncTmuxDisplayName() {
 	if tmuxSess := i.GetTmuxSession(); tmuxSess != nil && tmuxSess.Exists() {
 		tmuxSess.DisplayName = i.Title

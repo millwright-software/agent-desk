@@ -142,19 +142,46 @@ type Home struct {
 	flatItems    []session.Item // Flattened view for cursor navigation
 
 	// Components
-	search                *Search
-	globalSearch          *GlobalSearch              // Global session search across all Claude conversations
-	globalSearchIndex     *session.GlobalSearchIndex // Search index (nil if disabled)
-	newDialog             *NewDialog
-	groupDialog           *GroupDialog         // For creating/renaming groups
-	confirmDialog         *ConfirmDialog       // For confirming destructive actions
-	helpOverlay           *HelpOverlay         // For showing keyboard shortcuts
-	setupWizard           *SetupWizard         // For first-run setup
-	settingsPanel         *SettingsPanel       // For editing settings
-	analyticsPanel        *AnalyticsPanel      // For displaying session analytics
-	geminiModelDialog     *GeminiModelDialog   // For selecting Gemini model
-	colorSchemeDialog     *ColorSchemeDialog   // For picking a per-session color scheme
-	snoozeDialog          *SnoozeDialog        // For parking a session until a wake time (s key)
+	search            *Search
+	globalSearch      *GlobalSearch              // Global session search across all Claude conversations
+	globalSearchIndex *session.GlobalSearchIndex // Search index (nil if disabled)
+	newDialog         *NewDialog
+	groupDialog       *GroupDialog       // For creating/renaming groups
+	confirmDialog     *ConfirmDialog     // For confirming destructive actions
+	helpOverlay       *HelpOverlay       // For showing keyboard shortcuts
+	setupWizard       *SetupWizard       // For first-run setup
+	settingsPanel     *SettingsPanel     // For editing settings
+	analyticsPanel    *AnalyticsPanel    // For displaying session analytics
+	geminiModelDialog *GeminiModelDialog // For selecting Gemini model
+	colorSchemeDialog *ColorSchemeDialog // For picking a per-session color scheme
+	snoozeDialog      *SnoozeDialog      // For parking a session until a wake time (s key)
+
+	// Agent Apollo: the mission-control console replaces the list while on
+	// (A toggles). apolloStart is when the console first drew, for its MET clock.
+	apollo                bool
+	apolloView            int // which console: apViewMission, apViewMatrix, ...
+	apolloStart           time.Time
+	apolloHits            []apSlot   // where each selectable thing was last drawn, for mouse clicks
+	apolloButtons         []apButton // every clickable control as last drawn (header, footer)
+	apolloHeadButtons     []apButton
+	apolloFootButtons     []apButton           // y counted from the DSKY's top
+	apolloLegend          bool                 // the LEGEND panel is showing (L)
+	markedInAttach        string               // the session given a mark with Option+M during this attach
+	apolloTimers          bool                 // the panels' clock and usage scan are running
+	freshQueue            map[string]bool      // R: sessions waiting to go onto a fresh tmux session once idle
+	freshAll              bool                 // R twice: restart-all is waiting for every agent to be idle
+	restartAllRunning     bool                 // restart-all is shutting tmux down and bringing sessions back
+	apolloExpanded        map[string]bool      // c: lamps shown full size; every other lit lamp is one line
+	apolloSelOff          bool                 // the selection's march is on its second step
+	apolloUsageOpen       bool                 // the CLAUDE USAGE panel is showing (%)
+	apolloFull            bool                 // MISSION shows every lamp full; off, quiet ones are one-line tags (V)
+	apolloFolded          map[string]time.Time // lamps folded to buttons (f), and when: open again when they need you
+	apolloOpened          map[string]bool      // lamps open, by themselves or by f or an attach: they stay open until f
+	apolloViewDirty       bool                 // the open and folded lamps changed: saved on the next blink
+	apolloHeadLen         int                  // lines the header took in the last frame
+	snoozeReturnTo        string               // the session Option+S was pressed in: Esc on the picker goes back
+	apolloNotice          string               // a one-line result (copied, saved), shown briefly
+	apolloNoticeAt        time.Time
 	sessionPickerDialog   *SessionPickerDialog // For sending output to another session
 	copilotRecoveryDialog *CopilotRecoveryDialog
 	worktreeFinishDialog  *WorktreeFinishDialog // For finishing worktree sessions (merge + cleanup)
@@ -330,13 +357,19 @@ type reloadState struct {
 
 // uiState persists cursor, preview mode, and status filter across restarts
 type uiState struct {
-	CursorSessionID     string   `json:"cursor_session_id,omitempty"`
-	CursorGroupPath     string   `json:"cursor_group_path,omitempty"`
-	PreviewMode         int      `json:"preview_mode"`
-	StatusFilter        string   `json:"status_filter,omitempty"`
-	SidebarWidthPercent int      `json:"sidebar_width_percent,omitempty"`
-	SortMode            string   `json:"sort_mode,omitempty"`
-	SnoozeOpen          []string `json:"snooze_open,omitempty"`
+	CursorSessionID     string            `json:"cursor_session_id,omitempty"`
+	CursorGroupPath     string            `json:"cursor_group_path,omitempty"`
+	PreviewMode         int               `json:"preview_mode"`
+	StatusFilter        string            `json:"status_filter,omitempty"`
+	SidebarWidthPercent int               `json:"sidebar_width_percent,omitempty"`
+	SortMode            string            `json:"sort_mode,omitempty"`
+	ApolloView          int               `json:"apollo_view,omitempty"` // the console: 1 MISSION, 3 TRACK, 0 never chosen
+	Classic             bool              `json:"classic,omitempty"`     // the classic list was showing (the backtick key)
+	ApolloFull          bool              `json:"apollo_full,omitempty"`
+	ApolloExpanded      []string          `json:"apollo_expanded,omitempty"` // c: the lamps shown full size
+	ApolloOpened        []string          `json:"apollo_opened,omitempty"`   // lamps open (sessions by ID)
+	ApolloFolded        map[string]string `json:"apollo_folded,omitempty"`   // lamps folded with f, and when
+	SnoozeOpen          []string          `json:"snooze_open,omitempty"`
 }
 
 // sortMode orders the sessions inside each group (the o key). Groups and
@@ -577,6 +610,7 @@ func NewHomeWithProfileAndMode(profile string) *Home {
 		geminiModelDialog:    NewGeminiModelDialog(),
 		colorSchemeDialog:    NewColorSchemeDialog(),
 		snoozeDialog:         NewSnoozeDialog(),
+		apollo:               !StartClassic,
 		sessionPickerDialog:  NewSessionPickerDialog(),
 		worktreeFinishDialog: NewWorktreeFinishDialog(),
 		worktreeManager:      NewWorktreeManager(),
@@ -884,6 +918,7 @@ func (h *Home) restoreState(state reloadState) {
 func (h *Home) rebuildFlatItems() {
 	h.groupTree.SortKey = h.sortKey()
 	h.groupTree.SnoozeOpen = h.snoozeOpen
+	h.groupTree.MergeArchive = h.apollo
 	allItems := h.groupTree.Flatten()
 
 	// Apply status filter if active
@@ -1168,6 +1203,7 @@ func (h *Home) Init() tea.Cmd {
 		h.loadSessions,
 
 		h.tick(),
+		h.apolloStartTimers(),
 		h.checkForUpdate(),
 	}
 
@@ -1986,7 +2022,9 @@ func (h *Home) syncNotificationsBackground() {
 	if sessionToAcknowledgeID != "" {
 		if inst, ok := h.instanceByID[sessionToAcknowledgeID]; ok {
 			if ts := inst.GetTmuxSession(); ts != nil {
-				inst.Acknowledge()
+				if !h.apollo { // the classic list: a look acknowledges (the panels: it does not)
+					inst.Acknowledge()
+				}
 				_ = inst.UpdateStatus()
 				notifLog.Debug("session_acknowledged", slog.String("title", inst.Title), slog.String("status", string(inst.Status)))
 			}
@@ -2352,6 +2390,9 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if inst := h.getInstanceByID(id); inst != nil && inst.Title != title {
 						inst.Title = title
 						inst.SyncTmuxDisplayName()
+						if h.apollo {
+							_ = inst.RenameTmux() // adopts the name tmux already has
+						}
 						applied = true
 						uiLog.Info("pending_rename_reapplied",
 							slog.String("session_id", id),
@@ -2816,6 +2857,10 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Continue listening for next change
 		return h, tea.Batch(cmd, listenForReloads(h.storageWatcher))
 
+	case leftSessionMsg:
+		h.markLeft(msg.inst)
+		return h.Update(msg.next)
+
 	case switchSessionMsg:
 		// Shift+Right / Shift+Left from inside an attach. The previous attach
 		// has fully torn down by the time this message is delivered.
@@ -2845,7 +2890,64 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			h.rebuildFlatItems()
 			cursorTo()
 		}
-		return h, h.attachSessionWithBanner(msg.target, landingBanner(msg.target))
+		// Stay dark between the two attaches. With the flag down, Bubble Tea
+		// draws one frame of the home screen before the next attach takes the
+		// terminal: a flash on every Shift+arrow switch.
+		cmd := h.attachSessionWithBanner(msg.target, landingBanner(msg.target))
+		if cmd != nil {
+			h.isAttaching.Store(true)
+		}
+		return h, cmd
+
+	case apolloUsageMsg:
+		return h, apolloUsageCmd(apolloUsageEvery)
+
+	case apolloRestartAllMsg:
+		h.restartAllRunning = false
+		for id := range h.resumingSessions {
+			delete(h.resumingSessions, id)
+		}
+		if len(msg.errs) > 0 {
+			h.setError(fmt.Errorf("restart all: %d back; %s", msg.done, strings.Join(msg.errs, "; ")))
+		} else {
+			h.apolloNotice, h.apolloNoticeAt = fmt.Sprintf("%d sessions back on a fresh tmux server", msg.done), time.Now()
+		}
+		// The new names were saved by the run; reload so the board has them.
+		if h.storage != nil {
+			state := h.preserveState()
+			return h, func() tea.Msg {
+				mtime, _ := h.storage.GetFileMtime()
+				instances, groups, err := h.storage.LoadWithGroups()
+				return loadSessionsMsg{instances: instances, groups: groups, err: err, restoreState: &state, loadMtime: mtime}
+			}
+		}
+		h.triggerStatusUpdate()
+		return h, nil
+
+	case apolloBlinkMsg:
+		h.apolloSelOff = !h.apolloSelOff
+		if h.apolloViewDirty {
+			h.apolloViewDirty = false
+			h.saveUIState()
+		}
+		// A fresh restart waiting for an agent to finish starts when it can.
+		return h, tea.Batch(apolloBlinkCmd(), h.apolloFreshTick())
+
+	case apolloSnoozeMsg:
+		// Option+S inside an attach: the same snooze picker, for that session.
+		h.isAttaching.Store(false)
+		h.triggerStatusUpdate()
+		if inst := h.apolloFrontSession(msg.inst, msg.sure); inst != nil {
+			for i, item := range h.flatItems {
+				if item.Type == session.ItemTypeSession && item.Session == inst {
+					h.cursor = i
+				}
+			}
+			h.snoozeReturnTo = inst.ID
+			h.snoozeDialog.SetSize(h.width, h.height)
+			h.snoozeDialog.Show(inst.ID, inst.Title)
+		}
+		return h, nil
 
 	case statusUpdateMsg:
 		// Clear attach flag - we've returned from the attached session
@@ -3312,6 +3414,13 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return h, nil
 
+	case tea.MouseMsg:
+		// The console takes clicks and the wheel; a dialog on top does not.
+		if h.apolloModalOpen() || h.isAttaching.Load() || !h.apollo {
+			return h, nil // the classic list has no mouse, as before
+		}
+		return h.apolloClick(msg)
+
 	case tea.KeyMsg:
 		// Track user activity for adaptive status updates
 		h.lastUserInputTime = time.Now()
@@ -3417,6 +3526,15 @@ func (h *Home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if h.snoozeDialog.IsVisible() {
 			d, cmd := h.snoozeDialog.Update(msg)
 			h.snoozeDialog = d
+			// Opened with Option+S from inside a session: a pick stays on
+			// the console (the session is put away); Esc goes back in.
+			if !h.snoozeDialog.IsVisible() && h.snoozeReturnTo != "" {
+				back := h.snoozeReturnTo
+				h.snoozeReturnTo = ""
+				if cmd == nil {
+					return h, h.apolloReattach(back)
+				}
+			}
 			return h, cmd
 		}
 		if h.sessionPickerDialog.IsVisible() {
@@ -3704,8 +3822,180 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return h, cmd
 }
 
+// followItem puts the cursor back on an item after the list was rebuilt
+// (a group by its path, a session by itself).
+func (h *Home) followItem(item session.Item) {
+	for i, it := range h.flatItems {
+		if (item.Type == session.ItemTypeGroup && it.Type == session.ItemTypeGroup && it.Path == item.Path) ||
+			(item.Type == session.ItemTypeSession && it.Session == item.Session) {
+			h.cursor = i
+			return
+		}
+	}
+}
+
+// apolloIDs is a set's keys, sorted, for saving.
+func apolloIDs(set map[string]bool) []string {
+	var ids []string
+	for id := range set {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// StartClassic opens on the list-and-preview screen (agent-desk --classic).
+var StartClassic bool
+
+// apolloSwitchKey flips between the Apollo panels and the classic list.
+const apolloSwitchKey = "`"
+
+// cycleMark is the u key:
+//
+//	come back (green outline) → parked (red) → hold (blue) → idle (gray,
+//	stays gray) → bright green (as if its agent just finished) → come back
+//
+// Idle is no mark, seen; bright green is no mark, not yet seen. A session
+// already bright green goes to come back. u on a snoozed or archived one
+// brings it back to its group, idle.
+func (h *Home) cycleMark(inst *session.Instance) {
+	if !h.apollo {
+		h.cycleMarkClassic(inst)
+		return
+	}
+	if inst.Flag == session.FlagNone && inst.IsAcknowledged() {
+		inst.ResetAcknowledged() // idle → bright green
+		_ = inst.UpdateStatus()
+		h.saveInstances()
+		return
+	}
+	wasSnoozed := inst.Flag == session.FlagSnoozed
+	wasArchived := inst.Flag == session.FlagArchived
+	inst.Flag = inst.Flag.Next()
+	if wasArchived {
+		h.rebuildFlatItems() // back to its group
+	}
+	if wasSnoozed { // the snooze is cancelled, back to its group
+		inst.SnoozeUntil = time.Time{}
+		h.returnFromSnooze(inst)
+		h.rebuildFlatItems()
+	}
+	inst.Acknowledge() // every mark is quiet, and no mark here is idle
+	_ = inst.UpdateStatus()
+	h.saveInstances()
+}
+
+// apolloStartTimers starts the panels' clock (the selection's march, the
+// restart queue) and the Claude usage scan, once, when the panels first
+// show: the classic list has no use for either.
+func (h *Home) apolloStartTimers() tea.Cmd {
+	if !h.apollo || h.apolloTimers {
+		return nil
+	}
+	h.apolloTimers = true
+	return tea.Batch(apolloBlinkCmd(), apolloUsageCmd(0))
+}
+
+// cycleMarkClassic is the u key on the classic list: none → unread →
+// parked → hold → none, a set marker muting the session's attention.
+func (h *Home) cycleMarkClassic(inst *session.Instance) {
+	wasSnoozed := inst.Flag == session.FlagSnoozed
+	wasArchived := inst.Flag == session.FlagArchived
+	inst.Flag = inst.Flag.Next()
+	if wasArchived {
+		h.rebuildFlatItems()
+	}
+	if wasSnoozed {
+		inst.SnoozeUntil = time.Time{}
+		h.returnFromSnooze(inst)
+		h.rebuildFlatItems()
+	}
+	if inst.Flag.IsSet() {
+		inst.Acknowledge()
+	}
+	h.saveInstances()
+}
+
 // handleMainKey handles keys in main view
 func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	h.apolloSelOff = false // a key starts the march over
+	// Agent Apollo: A switches console and list; on the console the arrows
+	// walk the lamp grid. Every other key falls through to its normal meaning.
+	// Shift+Right and Shift+Left step through the consoles (the same keys
+	// that step through sessions while attached). A still steps forward.
+	if msg.String() == apolloSwitchKey {
+		if h.apollo {
+			h.apolloCancelFresh() // a restart waiting on the panels cannot be seen or cancelled from the list
+		}
+		h.apollo = !h.apollo
+		h.rebuildFlatItems() // the snooze folds differ between the screens
+		h.saveUIState()
+		return h, h.apolloStartTimers()
+	}
+	if !h.apollo {
+		goto classic // the panel keys are not the classic list's keys
+	}
+	if msg.String() == "esc" && h.apolloCancelFresh() {
+		return h, nil
+	}
+	switch msg.String() {
+	case "R": // the restart menu: resume all, restart tmux, or this session
+		if h.freshAll || h.restartAllRunning {
+			h.apolloNotice, h.apolloNoticeAt = "restart all is under way", time.Now()
+			return h, nil
+		}
+		id, name := "", ""
+		if inst := h.getSelectedSession(); inst != nil {
+			id, name = inst.ID, inst.Title
+		}
+		h.confirmDialog.SetSize(h.width, h.height)
+		h.confirmDialog.ShowRestartMenu(id, name, len(h.apolloResumables()))
+		return h, nil
+	case "A", "shift+right":
+		h.apolloCycle()
+		h.saveUIState()
+		return h, nil
+	case "shift+left":
+		h.apolloStep(-1)
+		h.saveUIState()
+		return h, nil
+	case "L":
+		h.apolloLegend = !h.apolloLegend
+		return h, nil
+	case "c": // expand or collapse the selected lamp; the color picker is C on the panels
+		if inst := h.getSelectedSession(); inst != nil {
+			if h.apolloExpanded == nil {
+				h.apolloExpanded = map[string]bool{}
+			}
+			if h.apolloExpanded[inst.ID] {
+				delete(h.apolloExpanded, inst.ID)
+			} else {
+				h.apolloExpanded[inst.ID] = true
+			}
+			h.saveUIState()
+		}
+		return h, nil
+	case "C":
+		if inst := h.getSelectedSession(); inst != nil {
+			h.colorSchemeDialog.SetSize(h.width, h.height)
+			h.colorSchemeDialog.Show(inst.ID, inst.ColorScheme)
+		}
+		return h, nil
+	case "%":
+		h.apolloUsageOpen = !h.apolloUsageOpen
+		return h, nil
+	case "V":
+		h.apolloFull = !h.apolloFull
+		h.saveUIState()
+		return h, nil
+	case "f":
+		h.apolloFoldToggle()
+		return h, nil
+	}
+	if handled, cmd := h.apolloKey(msg); handled {
+		return h, cmd
+	}
+classic:
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return h.tryQuit()
@@ -3954,9 +4244,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.groupTree.MoveSessionUp(item.Session)
 			}
 			h.rebuildFlatItems()
-			if h.cursor > 0 {
-				h.cursor--
-			}
+			h.followItem(item)
 			h.saveInstances()
 		}
 		return h, nil
@@ -3971,9 +4259,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.groupTree.MoveSessionDown(item.Session)
 			}
 			h.rebuildFlatItems()
-			if h.cursor < len(h.flatItems)-1 {
-				h.cursor++
-			}
+			h.followItem(item)
 			h.saveInstances()
 		}
 		return h, nil
@@ -3989,6 +4275,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case "M", "shift+m":
+		if h.apollo {
+			return h, nil // the classic list's sweep; the panels fold and snooze instead
+		}
 		// Sweep idle sessions into an "Inactive" group. (This binding used to
 		// open the MCP Manager; that feature is retired in this fork.)
 		// Skipped: unread-flagged sessions ("waiting to be read" is not
@@ -4134,6 +4423,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "?":
 		h.helpOverlay.SetSize(h.width, h.height)
+		h.helpOverlay.Apollo = h.apollo
 		h.helpOverlay.Show()
 		return h, nil
 
@@ -4249,34 +4539,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, h.importSessions
 
 	case "u":
-		// Cycle the manual read-state marker: none → unread (blue) → parked
-		// (dim red) → none. Both are quiet visual overlays driven purely by the
-		// stored flags, so the cycle is deterministic and never depends on the
-		// live tmux status recomputing underneath us.
 		if h.cursor < len(h.flatItems) {
-			item := h.flatItems[h.cursor]
-			if item.Type == session.ItemTypeSession && item.Session != nil {
-				inst := item.Session
-				wasSnoozed := inst.Flag == session.FlagSnoozed
-				wasArchived := inst.Flag == session.FlagArchived
-				inst.Flag = inst.Flag.Next()
-				if wasArchived {
-					// u on an archived session brings it back to its group.
-					h.rebuildFlatItems()
-				}
-				// u on a snoozed session cancels the snooze (Next lands on
-				// none) and sends it back to its group.
-				if wasSnoozed {
-					inst.SnoozeUntil = time.Time{}
-					h.returnFromSnooze(inst)
-					h.rebuildFlatItems()
-				}
-				// Setting any marker mutes the session's auto-attention so the
-				// bookmark stays quiet; the dot color is the only signal.
-				if inst.Flag.IsSet() {
-					inst.Acknowledge()
-				}
-				h.saveInstances()
+			if item := h.flatItems[h.cursor]; item.Type == session.ItemTypeSession && item.Session != nil {
+				h.cycleMark(item.Session)
 			}
 		}
 		return h, nil
@@ -4491,6 +4756,56 @@ func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.confirmDialog.Hide()
 			h.isQuitting = false
 			return h, nil
+		}
+		return h, nil
+
+	case ConfirmRestartMenu:
+		switch msg.String() {
+		case "a", "A":
+			h.confirmDialog.Hide()
+			return h, h.apolloResumeAll()
+		case "t", "T":
+			h.confirmDialog.ShowRestartAll(len(h.apolloRestartPlan().insts))
+		case "s", "S":
+			id := h.confirmDialog.targetID
+			h.confirmDialog.Hide()
+			inst := h.getInstanceByID(id)
+			if inst == nil || h.hasActiveAnimation(id) {
+				return h, nil
+			}
+			if inst.Tool == "claude" && apLive(inst) && inst.ClaudeSessionID != "" {
+				h.confirmDialog.ShowRestartFresh(inst.ID, inst.Title)
+				return h, nil
+			}
+			if inst.CanRestart() { // not a live Claude session: the plain restart
+				h.resumingSessions[inst.ID] = time.Now()
+				return h, h.restartSession(inst)
+			}
+		case "esc", "n", "N":
+			h.confirmDialog.Hide()
+		}
+		return h, nil
+
+	case ConfirmRestartFresh:
+		switch msg.String() {
+		case "y", "Y":
+			id := h.confirmDialog.targetID
+			h.confirmDialog.Hide()
+			h.apolloQueueFresh(id)
+			return h, h.apolloFreshTick()
+		case "n", "N", "esc":
+			h.confirmDialog.Hide()
+		}
+		return h, nil
+
+	case ConfirmRestartAll:
+		switch msg.String() {
+		case "y", "Y":
+			h.confirmDialog.Hide()
+			h.apolloQueueAll()
+			return h, h.apolloFreshTick()
+		case "n", "N", "esc":
+			h.confirmDialog.Hide()
 		}
 		return h, nil
 
@@ -4736,6 +5051,13 @@ func (h *Home) handleGroupDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if inst := h.getInstanceByID(sessionID); inst != nil {
 					inst.Title = newName
 					inst.SyncTmuxDisplayName()
+					if h.apollo {
+						if err := inst.RenameTmux(); err != nil { // the tmux name follows the title
+							h.setError(err)
+						} else {
+							h.forceSaveInstances() // the new tmux name must not be lost to a reload
+						}
+					}
 				}
 				// Store pending title change so it survives reload races.
 				// If saveInstances() is skipped (isReloading=true), the reload
@@ -4977,8 +5299,12 @@ func (h *Home) snoozeSession(inst *session.Instance, until time.Time) {
 	h.forceSaveInstances()
 }
 
-// foldKeyFor is the key of the fold a folded session is drawn in.
+// foldKeyFor is the key of the fold a folded session is drawn in: one
+// collection on the panels; on the classic list, archived ones have their own.
 func (h *Home) foldKeyFor(inst *session.Instance) string {
+	if h.apollo {
+		return session.SnoozeFoldKey
+	}
 	flag := inst.Flag
 	if inst.IsSubSession() {
 		for _, p := range h.instances {
@@ -5215,20 +5541,20 @@ func (h *Home) saveGroupState() {
 }
 
 // saveUIState persists cursor position, preview mode, and status filter to SQLite metadata.
-func (h *Home) saveUIState() {
-	if h.storage == nil {
-		return
-	}
-	db := h.storage.GetDB()
-	if db == nil {
-		return
-	}
-
+// uiStateNow is what saveUIState writes.
+func (h *Home) uiStateNow() uiState {
+	opened, folded := h.apolloLampsSaved()
 	state := uiState{
 		PreviewMode:         int(h.previewMode),
 		StatusFilter:        string(h.statusFilter),
 		SidebarWidthPercent: h.sidebarWidthPercent,
 		SortMode:            h.sortMode.String(),
+		ApolloView:          h.apolloSaved(),
+		Classic:             !h.apollo,
+		ApolloFull:          h.apolloFull,
+		ApolloExpanded:      apolloIDs(h.apolloExpanded),
+		ApolloOpened:        opened,
+		ApolloFolded:        folded,
 	}
 	for path, open := range h.snoozeOpen {
 		if open {
@@ -5249,6 +5575,18 @@ func (h *Home) saveUIState() {
 			state.CursorGroupPath = item.Path
 		}
 	}
+	return state
+}
+
+func (h *Home) saveUIState() {
+	if h.storage == nil {
+		return
+	}
+	db := h.storage.GetDB()
+	if db == nil {
+		return
+	}
+	state := h.uiStateNow()
 
 	data, err := json.Marshal(state)
 	if err != nil {
@@ -5287,6 +5625,14 @@ func (h *Home) loadUIState() {
 	h.previewMode = PreviewMode(state.PreviewMode)
 	h.statusFilter = session.Status(state.StatusFilter)
 	h.sortMode = parseSortMode(state.SortMode)
+	h.apolloRestore(state.ApolloView)
+	h.apollo = !StartClassic // the command chooses the screen at start; the backtick switches
+	h.apolloFull = state.ApolloFull
+	h.apolloExpanded = map[string]bool{}
+	for _, id := range state.ApolloExpanded {
+		h.apolloExpanded[id] = true
+	}
+	h.apolloLampsRestore(state.ApolloOpened, state.ApolloFolded)
 	h.snoozeOpen = make(map[string]bool, len(state.SnoozeOpen))
 	for _, path := range state.SnoozeOpen {
 		h.snoozeOpen[path] = true
@@ -5630,6 +5976,9 @@ func landingBanner(inst *session.Instance) *tmux.AttachBanner {
 // attachSessionWithBanner is attachSession with an optional landing card
 // (nil for none).
 func (h *Home) attachSessionWithBanner(inst *session.Instance, banner *tmux.AttachBanner) tea.Cmd {
+	if inst != nil {
+		h.apolloOpen(inst.ID) // a session you went into (Enter or Shift+arrows) comes back out as a lamp
+	}
 	tmuxSess := inst.GetTmuxSession()
 	if tmuxSess == nil {
 		return nil
@@ -5700,12 +6049,10 @@ func (h *Home) attachSessionWithBanner(inst *session.Instance, banner *tmux.Atta
 	}
 skipSave:
 
-	// Acknowledge on ATTACH (not detach) - but ONLY if session is waiting (yellow)
-	// This ensures:
-	// - GREEN (running) sessions stay green when attached/detached
-	// - YELLOW (waiting) sessions turn gray when user looks at them
-	// - Detach just lets polling take over naturally
-	if inst.GetStatusThreadSafe() == session.StatusWaiting {
+	// On the classic list a waiting session is acknowledged on attach (it
+	// turns gray once looked at). On the panels it is not: looking is not
+	// answering, and it stays green until a reply sets it running.
+	if !h.apollo && inst.GetStatusThreadSafe() == session.StatusWaiting {
 		inst.Acknowledge()
 		statusLog.Debug("acknowledged_on_attach", slog.String("title", inst.Title))
 	}
@@ -5719,9 +6066,12 @@ skipSave:
 	// tea.Exec, so flatItems is not being rebuilt underneath it; the status
 	// read is the thread-safe one.
 	canSwitch := func(dir tmux.SwitchDirection) bool {
-		return h.neighbourWaitingSession(inst, dir.Forward()) != nil
+		if dir.Waiting() {
+			return h.neighbourUpDown(inst, dir.Forward()) != nil
+		}
+		return h.neighbourLiveSession(inst, dir.Forward()) != nil
 	}
-	return tea.Exec(attachCmd{session: tmuxSess, switchTo: switchTo, banner: banner, canSwitch: canSwitch}, func(err error) tea.Msg {
+	afterExit := func(err error) tea.Msg {
 		// CRITICAL: Set isAttaching to false BEFORE returning the message
 		// This prevents a race condition where View() could be called with
 		// isAttaching=true before Update() processes statusUpdateMsg,
@@ -5741,11 +6091,23 @@ skipSave:
 
 		// Shift+Right / Shift+Left inside the attach: move to the next or
 		// previous LIVE session instead of returning to the sidebar.
+		switch *switchTo {
+		case tmux.SwitchSnooze:
+			front, sure := h.apolloFrontOnExit(inst)
+			if front == nil {
+				return switchSessionMsg{notice: "Not snoozed: the session in front is not one Agent Apollo manages"}
+			}
+			return apolloSnoozeMsg{inst: front, sure: sure}
+		}
 		if *switchTo != tmux.SwitchNone {
 			if switchTo.Waiting() {
-				// Shift+Down / Shift+Up: only sessions that need you.
-				if next := h.neighbourWaitingSession(inst, switchTo.Forward()); next != nil {
+				// Shift+Down / Shift+Up: the next group on the panels, the next
+				// session waiting on you on the classic list.
+				if next := h.neighbourUpDown(inst, switchTo.Forward()); next != nil {
 					return switchSessionMsg{target: next}
+				}
+				if h.apollo {
+					return switchSessionMsg{notice: "Nowhere to go that way"}
 				}
 				return switchSessionMsg{notice: "No session is waiting for you"}
 			}
@@ -5758,7 +6120,70 @@ skipSave:
 		}
 
 		return statusUpdateMsg{}
+	}
+	// Option+M inside the session: the u key's cycle, without leaving. The UI
+	// is suspended while attached, so nothing else touches the session now.
+	h.markedInAttach = ""
+	// The session's mark at the right of its status line.
+	if h.apollo {
+		tmuxSess.Mark = apMarkStatus(inst)
+		tmuxSess.ConfigureStatusBar()
+	} else if tmuxSess.Mark != "" {
+		tmuxSess.Mark = "" // the classic list shows no mark there
+		tmuxSess.ConfigureStatusBar()
+	}
+	tmuxSess.ApolloKeys = h.apollo
+	tmuxSess.OnMark = nil
+	if h.apollo {
+		tmuxSess.OnMark = func() string {
+			h.cycleMark(inst)
+			h.markedInAttach = inst.ID // leaving keeps the mark you chose
+			tmuxSess.Mark = apMarkStatus(inst)
+			tmuxSess.ConfigureStatusBar()
+			return apMarkName(inst)
+		}
+	}
+	return tea.Exec(attachCmd{session: tmuxSess, switchTo: switchTo, banner: banner, canSwitch: canSwitch}, func(err error) tea.Msg {
+		next := afterExit(err)
+		if sw, ok := next.(switchSessionMsg); ok && sw.target != nil {
+			// Going straight into another session: keep the screen dark
+			// until that attach takes over (see switchSessionMsg).
+			h.isAttaching.Store(true)
+		}
+		return leftSessionMsg{inst: inst, next: next}
 	})
+}
+
+// leftSessionMsg: you have just left a session (Ctrl+Q, a Shift+arrow switch,
+// Option+D or Option+S). Update marks it, then carries on with next.
+type leftSessionMsg struct {
+	inst *session.Instance
+	next tea.Msg
+}
+
+// markLeft marks a session that has been read and left as "come back" (the
+// green outline, the u key's first mark), unless its agent is still working
+// or failed: those keep their lit lamp. Bright green is kept for a session
+// whose agent has just finished and that has not been read.
+func (h *Home) markLeft(inst *session.Instance) {
+	if !h.apollo {
+		return // the classic list never marked a session on leaving
+	}
+	if inst != nil && h.markedInAttach == inst.ID {
+		h.markedInAttach = "" // you set a mark with Option+M inside: it stands
+		return
+	}
+	if inst == nil || inst.Flag != session.FlagNone {
+		return
+	}
+	switch inst.GetStatusThreadSafe() {
+	case session.StatusRunning, session.StatusStarting, session.StatusError:
+		return
+	}
+	inst.Flag = session.FlagUnread
+	inst.Acknowledge()
+	_ = inst.UpdateStatus() // seen: the lamp drops to the outline now (a question still asking stays lit)
+	h.saveInstances()
 }
 
 // switchSessionMsg asks Update to attach to another session. ⚠️ It is a MESSAGE
@@ -5782,11 +6207,73 @@ type switchSessionMsg struct {
 // HEADERS are skipped, so the ring crosses group boundaries rather than
 // stopping at them. Wraps at both ends; returns nil when `from` is the only
 // live session, so the caller can fall back to the sidebar.
+//
+// On the Apollo panels the ring is the working set inside one group: the
+// sessions open as lamps in the attached session's group, wrapping round.
+// The classic list walks every live session.
 func (h *Home) neighbourLiveSession(from *session.Instance, forward bool) *session.Instance {
 	return neighbourInRing(h.flatItems, from, forward, func(i *session.Instance) bool {
-		return i.Exists()
+		if !h.apollo {
+			return i.Exists()
+		}
+		return i.GroupPath == from.GroupPath && h.inWorkingSet(i) && i.Exists()
 	})
 }
+
+// neighbourUpDown is Shift+Up / Shift+Down inside a session. On the Apollo
+// panels it jumps to the group above or below (wrapping round), landing on
+// that group's first open lamp.
+// The classic list keeps the waiting ring.
+func (h *Home) neighbourUpDown(from *session.Instance, forward bool) *session.Instance {
+	if !h.apollo {
+		return h.neighbourWaitingSession(from, forward)
+	}
+	return neighbourGroup(h.flatItems, from, forward, func(i *session.Instance) bool {
+		return h.inWorkingSet(i) && i.Exists()
+	})
+}
+
+// neighbourGroup is the group jump, with "an open lamp to land on"
+// injected so a test can say what is live. Groups are taken in the order
+// shown; a group with nothing to land on is passed over.
+func neighbourGroup(items []session.Item, from *session.Instance, forward bool, ok func(*session.Instance) bool) *session.Instance {
+	var groups []string
+	first := map[string]*session.Instance{}
+	for _, it := range items {
+		switch {
+		case it.Type == session.ItemTypeGroup:
+			groups = append(groups, it.Path)
+		case it.Type == session.ItemTypeSession && it.Session != nil && !it.Session.Flag.IsSkipped():
+			g := it.Session.GroupPath
+			if _, seen := first[g]; !seen && ok(it.Session) {
+				first[g] = it.Session
+			}
+		}
+	}
+	at := -1
+	for i, g := range groups {
+		if g == from.GroupPath {
+			at = i
+		}
+	}
+	if at < 0 || len(groups) < 2 {
+		return nil
+	}
+	step := 1
+	if !forward {
+		step = -1
+	}
+	for n := 1; n < len(groups); n++ {
+		g := groups[((at+step*n)%len(groups)+len(groups))%len(groups)]
+		if s := first[g]; s != nil {
+			return s
+		}
+	}
+	return nil
+}
+
+// inWorkingSet: the session shows as an open lamp on MISSION.
+func (h *Home) inWorkingSet(i *session.Instance) bool { return !h.apolloAsButton(i) }
 
 // neighbourWaitingSession is the Shift+Down / Shift+Up ring: the next or
 // previous session in sidebar order that is WAITING on you, i.e. Claude asked
@@ -5794,12 +6281,21 @@ func (h *Home) neighbourLiveSession(from *session.Instance, forward bool) *sessi
 // never a candidate itself (attaching acknowledged it), so the walk starts
 // from its position in the list rather than from its place in the ring.
 //
-// ⚠️ Walks FlattenAll, not h.flatItems: a session waiting inside a collapsed
-// group is still waiting for you. The landing code expands the group.
+// On the Apollo panels it walks only what is on the board: a closed group
+// is skipped, waiting or not. The classic list keeps its old rule, FlattenAll: a session waiting in a collapsed group still counts,
+// and the landing code opens the group.
 func (h *Home) neighbourWaitingSession(from *session.Instance, forward bool) *session.Instance {
-	return neighbourInRing(h.groupTree.FlattenAll(), from, forward, func(i *session.Instance) bool {
+	return neighbourInRing(h.waitingRingItems(), from, forward, func(i *session.Instance) bool {
 		return i.GetStatusThreadSafe() == session.StatusWaiting && i.Exists()
 	})
+}
+
+// waitingRingItems is the list the waiting ring walks.
+func (h *Home) waitingRingItems() []session.Item {
+	if h.apollo {
+		return h.flatItems
+	}
+	return h.groupTree.FlattenAll()
 }
 
 // neighbourInRing is the ring walk itself, with liveness injected.
@@ -6182,6 +6678,10 @@ func (h *Home) View() string {
 	}
 	if h.worktreeManager.IsVisible() {
 		return h.worktreeManager.View()
+	}
+
+	if h.apollo {
+		return h.renderApollo()
 	}
 
 	// Reuse viewBuilder to reduce allocations (reset and pre-allocate)
@@ -7209,7 +7709,7 @@ func (h *Home) renderHelpBarFull() string {
 	globalStyle := lipgloss.NewStyle().Foreground(ColorComment)
 	globalHints := globalStyle.Render("↑↓ Nav") + sep +
 		globalStyle.Render("/ Search  G Global") + sep +
-		globalStyle.Render("? Help  q Quit")
+		globalStyle.Render("` Panels  ? Help  q Quit")
 
 	// Calculate spacing between left (context) and right (global) portions
 	leftPart := contextLabel + " " + shortcutsLine

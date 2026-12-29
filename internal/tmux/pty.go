@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -73,6 +75,7 @@ const (
 	SwitchPrev                        // Shift+Left: previous live session
 	SwitchNextWaiting                 // Shift+Down: next session waiting on you
 	SwitchPrevWaiting                 // Shift+Up: previous session waiting on you
+	SwitchSnooze                      // Option+S: out to the snooze picker for this session
 )
 
 // Waiting reports whether the direction walks only sessions that need you
@@ -101,7 +104,41 @@ var (
 	seqShiftLeft  = []byte{0x1b, '[', '1', ';', '2', 'D'}
 	seqShiftUp    = []byte{0x1b, '[', '1', ';', '2', 'A'}
 	seqShiftDown  = []byte{0x1b, '[', '1', ';', '2', 'B'}
+
+	// Option+D and Option+S. A Mac terminal sends one of two things for
+	// Option+letter, by its settings: the character macOS composes ("∂",
+	// "ß"), or Esc then the letter. Both are matched, as a whole read like
+	// the arrows. The Esc form is also "delete the next word" (Esc d) and an
+	// unused chord (Esc s) inside a prompt; while attached they belong to
+	// Agent Apollo.
+	seqOptS = []byte("ß")
+	seqEscS = []byte{0x1b, 's'}
+
+	// Option+M: cycle the session's mark without leaving it ("µ", or Esc m).
+	seqOptM = []byte("µ")
+	seqEscM = []byte{0x1b, 'm'}
 )
+
+// isMarkKey reports a whole read that is Option+M.
+func isMarkKey(b []byte) bool { return bytes.Equal(b, seqOptM) || bytes.Equal(b, seqEscM) }
+
+// clientSessionFor finds, in `tmux list-clients -F '#{client_pid}\t#{session_name}'`
+// output, the session the client with that process ID is on. Empty if it is
+// not listed.
+func clientSessionFor(listing string, pid int) string {
+	want := strconv.Itoa(pid)
+	for _, line := range strings.Split(listing, "\n") {
+		if f := strings.SplitN(strings.TrimRight(line, "\r"), "\t", 2); len(f) == 2 && f[0] == want {
+			return f[1]
+		}
+	}
+	return ""
+}
+
+// FrontOnExit is the tmux session this attach's client was on when the user
+// pressed Option+D or Option+S, as tmux reported it; empty when tmux did not
+// say. It differs from Name after a switch made inside the attach.
+func (s *Session) FrontOnExit() string { return s.frontOnExit }
 
 // switchForBytes decides whether one raw stdin read is a switch request.
 //
@@ -118,6 +155,8 @@ func switchForBytes(b []byte) SwitchDirection {
 		return SwitchNextWaiting
 	case bytes.Equal(b, seqShiftUp):
 		return SwitchPrevWaiting
+	case bytes.Equal(b, seqOptS) || bytes.Equal(b, seqEscS):
+		return SwitchSnooze
 	}
 	return SwitchNone
 }
@@ -138,11 +177,10 @@ func (s *Session) Attach(ctx context.Context) error {
 // switch, where you did not pick the session from a list and may not know
 // which one you are looking at.
 //
-// canSwitch, when non-nil, is asked before a Shift+Up / Shift+Down detach
-// whether there is anywhere to go. If it says no, the attach STAYS and a card
-// says so: dropping to the sidebar just to report "nothing waiting" would
-// throw away the place you were working. Shift+Left / Shift+Right do not ask;
-// with one live session they return to the sidebar, which is documented.
+// canSwitch, when non-nil, is asked before any Shift+arrow detach whether
+// there is anywhere to go. If it says no, the attach STAYS and a card says
+// so: dropping to the console just to report "nowhere to go" would throw away
+// the place you were working.
 //
 // The plain Attach wrapper stays because tea.ExecCommand fixes Run() error, and
 // the CLI's `session attach` has no session ring to move around in.
@@ -312,19 +350,54 @@ func (s *Session) AttachSwitchable(ctx context.Context, banner *AttachBanner, ca
 				return
 			}
 
+			// Option+M: cycle this session's mark (the u key's cycle) and say
+			// which, staying in the session.
+			if isMarkKey(buf[:n]) && s.OnMark != nil {
+				if popup != nil {
+					popup.dismiss(nil)
+				}
+				popup = openCard(AttachBanner{Title: s.OnMark(), Subtitle: "Option+M again for the next mark"})
+				continue
+			}
+
 			// Shift+Right / Shift+Left: detach and ask the caller to move to the
 			// next or previous session. ⚠️ Written BEFORE detachCh closes — the
 			// select below returns as soon as it does, so a write afterwards
 			// races the caller's read and the switch is silently dropped.
-			if dir := switchForBytes(buf[:n]); dir != SwitchNone {
-				if dir.Waiting() && canSwitch != nil && !canSwitch(dir) {
-					// Nowhere to go. Stay here and say so; replace whatever
-					// card is up (the landing card may still be showing).
+			dir := switchForBytes(buf[:n])
+			if dir == SwitchSnooze && !s.ApolloKeys {
+				dir = SwitchNone // Option+S is the panels' key; elsewhere it is text
+			}
+			if dir != SwitchNone {
+				// Nowhere to go: stay here and say so, replacing whatever card is
+				// up. The classic list asks only for Shift+Up/Down (Shift+Left/
+				// Right with one live session returns to the list, as before).
+				if dir != SwitchSnooze && (s.ApolloKeys || dir.Waiting()) && canSwitch != nil && !canSwitch(dir) {
 					if popup != nil {
 						popup.dismiss(nil)
 					}
-					popup = openCard(AttachBanner{Title: "Nothing waiting", Subtitle: "no session needs you right now"})
+					card := AttachBanner{Title: "Nothing waiting", Subtitle: "no session needs you right now"}
+					if s.ApolloKeys {
+						card = AttachBanner{Title: "Nowhere to go", Subtitle: "no other open session that way"}
+					}
+					popup = openCard(card)
 					continue
+				}
+				if dir == SwitchSnooze {
+					// These act on "the session in front", which is not always
+					// the one attached: Ctrl+b then a number, s, ( or ) moves
+					// this client to another session. Ask tmux, now, while the
+					// client is still attached.
+					s.frontOnExit = ""
+					if cmd.Process != nil {
+						// Two seconds at most: this loop also forwards every key,
+						// so a wedged tmux server must not hold it.
+						qctx, qcancel := context.WithTimeout(context.Background(), 2*time.Second)
+						if out, err := exec.CommandContext(qctx, "tmux", "list-clients", "-F", "#{client_pid}\t#{session_name}").Output(); err == nil {
+							s.frontOnExit = clientSessionFor(string(out), cmd.Process.Pid)
+						}
+						qcancel()
+					}
 				}
 				switchTo = dir
 				close(detachCh)

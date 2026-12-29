@@ -600,7 +600,7 @@ func TestDeleteDefaultGroup(t *testing.T) {
 
 func TestFlattenHidesEmptyDefaultGroup(t *testing.T) {
 	instances := []*Instance{
-		{ID: "1", Title: "session-1", GroupPath: "vault"},
+		{ID: "1", Title: "session-1", GroupPath: "web"},
 	}
 	tree := NewGroupTree(instances)
 	tree.CreateGroup(DefaultGroupName) // empty default group, e.g. restored from storage
@@ -628,7 +628,7 @@ func TestFlattenHidesEmptyDefaultGroup(t *testing.T) {
 
 func TestDeleteEmptyGroupDoesNotCreateDefault(t *testing.T) {
 	instances := []*Instance{
-		{ID: "1", Title: "session-1", GroupPath: "vault"},
+		{ID: "1", Title: "session-1", GroupPath: "web"},
 	}
 	tree := NewGroupTree(instances)
 	tree.CreateGroup("Empty Group")
@@ -1682,5 +1682,30 @@ func TestRemovedPaths(t *testing.T) {
 	cp.ForgetRemoved(cp.RemovedPaths())
 	if got := tree.RemovedPaths(); len(got) != 0 {
 		t.Errorf("after the save: still %v on the real tree", got)
+	}
+}
+
+// Groups never moved all have order 0 and sort by name ("Inactive" before
+// "backend"); a move still takes, in one press, and survives a re-sort.
+func TestMoveGroupFromAllZeroOrders(t *testing.T) {
+	tree := NewGroupTree([]*Instance{})
+	for _, n := range []string{"backend", "mobile", "Inactive"} {
+		tree.CreateGroup(n)
+	}
+	for _, g := range tree.GroupList {
+		g.Order = 0
+	}
+	tree.rebuildGroupList()
+	if tree.GroupList[0].Name != "Inactive" {
+		t.Fatalf("setup: want Inactive first by name, got %s", tree.GroupList[0].Name)
+	}
+	tree.MoveGroupDown(tree.GroupList[0].Path)
+	tree.rebuildGroupList()
+	var got []string
+	for _, g := range tree.GroupList {
+		got = append(got, g.Name)
+	}
+	if strings.Join(got, ",") != "backend,Inactive,mobile" {
+		t.Errorf("one press down should swap Inactive and backend, got %v", got)
 	}
 }

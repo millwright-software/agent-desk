@@ -66,55 +66,34 @@ func TestSnoozeSuggestions(t *testing.T) {
 		now  time.Time
 		want []row
 	}{
-		{"Monday 1am", day(2026, 10, 12, 1, 10), []row{
+		{"Monday 10:10am: the whole ladder", day(2026, 10, 12, 10, 10), []row{
+			{"In 1 hour", day(2026, 10, 12, 11, 15)},
+			{"In 3 hours", day(2026, 10, 12, 13, 15)},
 			{"Tonight", day(2026, 10, 12, 20, 0)},
-			{"Later this week", day(2026, 10, 15, 9, 0)},
-			{"This weekend", day(2026, 10, 17, 9, 0)},
+			{"Tomorrow", day(2026, 10, 13, 9, 0)},
+			{"In 2 days", day(2026, 10, 14, 9, 0)},
 			{"Next Monday", day(2026, 10, 19, 9, 0)},
 			{"In 2 weeks", day(2026, 10, 26, 9, 0)},
 			{"In a month", day(2026, 11, 12, 9, 0)},
-		}},
-		{"Wednesday 2pm", day(2026, 10, 14, 14, 0), []row{
-			{"Tonight", day(2026, 10, 14, 20, 0)},
-			{"Later this week", day(2026, 10, 16, 9, 0)},
-			{"This weekend", day(2026, 10, 17, 9, 0)},
-			{"Next Monday", day(2026, 10, 19, 9, 0)},
-			{"In 2 weeks", day(2026, 10, 28, 9, 0)},
-			{"In a month", day(2026, 11, 14, 9, 0)},
-		}},
-		{"Friday 1pm: no later-this-week", day(2026, 10, 16, 13, 0), []row{
-			{"Tonight", day(2026, 10, 16, 20, 0)},
-			{"This weekend", day(2026, 10, 17, 9, 0)},
-			{"Next Monday", day(2026, 10, 19, 9, 0)},
-			{"In 2 weeks", day(2026, 10, 30, 9, 0)},
-			{"In a month", day(2026, 11, 16, 9, 0)},
-		}},
-		{"Saturday 4:30pm: weekend means Sunday", snoozeNow, []row{
+		}}, // In 1 week is next Monday 9am, the same time: shown once
+		{"Saturday 6pm: 3 hours is after tonight, in time order", day(2026, 10, 3, 18, 0), []row{
+			{"In 1 hour", day(2026, 10, 3, 19, 0)},
 			{"Tonight", day(2026, 10, 3, 20, 0)},
-			{"This weekend", day(2026, 10, 4, 9, 0)},
-			{"Next Monday", day(2026, 10, 5, 9, 0)},
+			{"In 3 hours", day(2026, 10, 3, 21, 0)},
+			{"Tomorrow", day(2026, 10, 4, 9, 0)},
+			{"In 2 days", day(2026, 10, 5, 9, 0)},
+			{"In 1 week", day(2026, 10, 10, 9, 0)},
 			{"In 2 weeks", day(2026, 10, 17, 9, 0)},
 			{"In a month", day(2026, 11, 3, 9, 0)},
-		}},
-		{"Saturday 7am: weekend is still today", day(2026, 10, 3, 7, 0), []row{
-			{"Tonight", day(2026, 10, 3, 20, 0)},
-			{"This weekend", day(2026, 10, 3, 9, 0)},
-			{"Next Monday", day(2026, 10, 5, 9, 0)},
-			{"In 2 weeks", day(2026, 10, 17, 9, 0)},
-			{"In a month", day(2026, 11, 3, 9, 0)},
-		}},
-		{"Sunday 8:30pm: tonight gone, no weekend", day(2026, 10, 11, 20, 30), []row{
-			{"Next Monday", day(2026, 10, 12, 9, 0)},
+		}}, // Next Monday is in 2 days: shown once, as In 2 days
+		{"Sunday 8:30pm: tonight gone, 3 hours lands in the night", day(2026, 10, 11, 20, 30), []row{
+			{"In 1 hour", day(2026, 10, 11, 21, 30)},
+			{"Tomorrow", day(2026, 10, 12, 9, 0)},
+			{"In 2 days", day(2026, 10, 13, 9, 0)},
+			{"In 1 week", day(2026, 10, 18, 9, 0)},
 			{"In 2 weeks", day(2026, 10, 25, 9, 0)},
 			{"In a month", day(2026, 11, 11, 9, 0)},
-		}},
-		{"Monday 7:45pm: tonight under the lead", day(2026, 10, 12, 19, 45), []row{
-			{"Later this week", day(2026, 10, 15, 9, 0)},
-			{"This weekend", day(2026, 10, 17, 9, 0)},
-			{"Next Monday", day(2026, 10, 19, 9, 0)},
-			{"In 2 weeks", day(2026, 10, 26, 9, 0)},
-			{"In a month", day(2026, 11, 12, 9, 0)},
-		}},
+		}}, // Next Monday is tomorrow
 	}
 	for _, c := range cases {
 		got := SnoozeSuggestions(c.now)
@@ -195,5 +174,50 @@ func TestSnoozeLifecycle(t *testing.T) {
 	}
 	if !FlagSnoozed.IsParked() || !FlagSnoozed.IsSkipped() || FlagParkedBlue.IsSkipped() {
 		t.Error("flag predicates wrong for snoozed/blue")
+	}
+}
+
+// The last-activity time is the newest real turn in the transcript, not the
+// file's modified time: housekeeping records (no timestamp, or another type)
+// written after it must not move it.
+func TestLastTurnTimeIn(t *testing.T) {
+	data := []byte(`{"type":"user","timestamp":"2026-12-07T08:00:00Z"}
+{"type":"assistant","timestamp":"2026-12-07T08:05:00Z"}
+{"type":"system","timestamp":"2026-12-07T08:50:00Z"}
+{"type":"ai-title","title":"x"}
+{"type":"permission-mode","mode":"auto"}
+not json at all
+`)
+	want := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+	if got := lastTurnTimeIn(data); !got.Equal(want) {
+		t.Errorf("got %v, want the assistant turn at %v", got, want)
+	}
+	if got := lastTurnTimeIn([]byte(`{"type":"ai-title"}` + "\n")); !got.IsZero() {
+		t.Errorf("no turns in the tail: got %v, want zero (the caller falls back to the file time)", got)
+	}
+}
+
+// After midnight there is a morning row and no hour row that wakes you in
+// the night; a month on from the 31st is the next month's last day.
+func TestSnoozeLadderEdges(t *testing.T) {
+	day := func(y, mo, d, h, mi int) time.Time { return time.Date(y, time.Month(mo), d, h, mi, 0, 0, time.Local) }
+	got := SnoozeSuggestions(day(2026, 10, 13, 0, 30)) // Tuesday 12:30am
+	if len(got) == 0 || got[0].Label != "This morning" || !got[0].At.Equal(day(2026, 10, 13, 9, 0)) {
+		t.Errorf("12:30am: first row should be This morning 9am, got %v", labels(got))
+	}
+	for _, r := range got {
+		if r.At.Hour() < 7 {
+			t.Errorf("12:30am: %q wakes at %v, in the night", r.Label, r.At)
+		}
+	}
+	for _, r := range SnoozeSuggestions(day(2026, 10, 13, 23, 0)) {
+		if r.Label == "In 1 hour" || r.Label == "In 3 hours" {
+			t.Errorf("11pm: %q lands in the night (%v)", r.Label, r.At)
+		}
+	}
+	rows := SnoozeSuggestions(day(2027, 1, 31, 10, 0))
+	last := rows[len(rows)-1]
+	if last.Label != "In a month" || !last.At.Equal(day(2027, 2, 28, 9, 0)) {
+		t.Errorf("Jan 31: In a month = %q %v, want Feb 28 9am", last.Label, last.At)
 	}
 }

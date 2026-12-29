@@ -180,6 +180,16 @@ func sessionExistsFromCache(name string) (bool, bool) {
 // registerSessionInCache adds a newly created session to the cache
 // This prevents the race condition where a new session isn't found
 // because the cache was refreshed before the session was created
+// ForgetSessionInCache marks a session gone in the exists-cache, so a
+// session just closed is not taken for alive for the cache's two seconds.
+func ForgetSessionInCache(name string) {
+	sessionCacheMu.Lock()
+	defer sessionCacheMu.Unlock()
+	if sessionCacheData != nil {
+		delete(sessionCacheData, name)
+	}
+}
+
 func registerSessionInCache(name string) {
 	sessionCacheMu.Lock()
 	defer sessionCacheMu.Unlock()
@@ -493,6 +503,20 @@ func isBrailleSpinnerChar(ch string) bool {
 // NOTE: All mutable fields are protected by mu. The Bubble Tea event loop is single-threaded,
 // but we use mutex protection for defensive programming and future-proofing.
 type Session struct {
+	// OnMark, set by the caller for an attach, cycles the session's mark
+	// (Option+M) and returns what it is now, for the card.
+	OnMark func() string
+	// ApolloKeys turns on the panels' keys inside an attach (Option+S to
+	// snooze); off, those bytes go to the session as typed.
+	ApolloKeys bool
+	// Mark is the session's mark as tmux status text (colors included),
+	// shown at the right of its status line; empty shows none.
+	Mark string
+
+	// frontOnExit: see FrontOnExit (pty.go). Written by the attach loop,
+	// read after the attach returns.
+	frontOnExit string
+
 	Name        string
 	DisplayName string
 	WorkDir     string
@@ -1105,6 +1129,9 @@ func (s *Session) ConfigureStatusBar() {
 	// Right side: detach hint + session title with folder path
 	// The hint uses subtle gray (#565f89) so it doesn't compete with session info
 	rightStatus := fmt.Sprintf("#[fg=#565f89]ctrl+q detach#[default] │ 📁 %s | %s ", s.DisplayName, folderName)
+	if s.Mark != "" {
+		rightStatus = s.Mark + "#[default] │ " + rightStatus
+	}
 
 	// Status bar colors: per-session color scheme if set, else the built-in style.
 	statusStyle := s.StatusStyle
@@ -1198,6 +1225,44 @@ func (s *Session) EnableMouseMode() error {
 // Like RespawnPane, this captures the process tree first and ensures all
 // processes actually die. tmux kill-session sends SIGHUP which some CLI
 // tools (e.g. Claude Code 2.1.27+) ignore, leaving orphan processes.
+// Rename gives the tmux session a name made from title, keeping its unique
+// suffix (agentdesk_<title>_<suffix>), live: nothing restarts. The control
+// pipe follows it to the new name. If the session already carries that name
+// (a reload brought back the old one after the rename), the new name is
+// adopted.
+func (s *Session) Rename(title string) error {
+	suffix := generateShortID()
+	if i := strings.LastIndex(s.Name, "_"); i >= 0 && i+1 < len(s.Name) {
+		suffix = s.Name[i+1:]
+	}
+	newName := SessionPrefix + sanitizeName(title) + "_" + suffix
+	if newName == s.Name {
+		return nil
+	}
+	if exec.Command("tmux", "has-session", "-t", "="+newName).Run() == nil &&
+		exec.Command("tmux", "has-session", "-t", "="+s.Name).Run() != nil {
+		s.Name, s.DisplayName = newName, title // renamed already
+		registerSessionInCache(newName)
+		return nil
+	}
+	pm := GetPipeManager()
+	if pm != nil {
+		pm.Disconnect(s.Name)
+	}
+	if out, err := exec.Command("tmux", "rename-session", "-t", "="+s.Name, newName).CombinedOutput(); err != nil {
+		if pm != nil {
+			_ = pm.Connect(s.Name)
+		}
+		return fmt.Errorf("tmux rename %s: %v: %s", s.Name, err, strings.TrimSpace(string(out)))
+	}
+	s.Name, s.DisplayName = newName, title
+	registerSessionInCache(newName)
+	if pm != nil {
+		_ = pm.Connect(newName)
+	}
+	return nil
+}
+
 func (s *Session) Kill() error {
 	// Disconnect control mode pipe
 	if pm := GetPipeManager(); pm != nil {

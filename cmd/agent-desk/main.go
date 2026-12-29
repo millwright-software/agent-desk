@@ -190,6 +190,20 @@ func main() {
 	// Extract global -p/--profile flag before subcommand dispatch
 	profile, args := extractProfileFlag(os.Args[1:])
 
+	// Which screen opens: `agent-desk` opens the classic list, `agent-apollo`
+	// (the same program under another name) opens the Apollo panels;
+	// --classic or --apollo overrides either. The backtick key switches
+	// between them at any time.
+	ui.StartClassic = filepath.Base(os.Args[0]) != "agent-apollo"
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--classic", "--apollo":
+			ui.StartClassic = args[i] == "--classic"
+			args = append(args[:i:i], args[i+1:]...)
+			i--
+		}
+	}
+
 	// Handle subcommands
 	if len(args) > 0 {
 		switch args[0] {
@@ -1730,6 +1744,9 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println("Global Options:")
 	fmt.Println("  -p, --profile <name>   Use specific profile (default: 'default')")
+	fmt.Println("  --apollo               Open on the Apollo panels (agent-apollo does this)")
+	fmt.Println("  --classic              Open on the classic list (agent-desk does this)")
+	fmt.Println("                         The ` key switches between them at any time.")
 	fmt.Println()
 	fmt.Println("Commands:")
 	fmt.Println("  (none)           Start the TUI")

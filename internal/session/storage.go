@@ -270,6 +270,11 @@ func (s *Storage) SaveWithGroups(instances []*Instance, groupTree *GroupTree) er
 		if !inst.lastLogActivityAt.IsZero() {
 			lastLogActivity = inst.lastLogActivityAt.Unix()
 		}
+		// Save the last real turn when it is known, so the next launch opens
+		// on true times instead of file times until each tail is re-read.
+		if !inst.lastTurnAt.IsZero() {
+			lastLogActivity = inst.lastTurnAt.Unix()
+		}
 		var snoozeUntil int64
 		if !inst.SnoozeUntil.IsZero() {
 			snoozeUntil = inst.SnoozeUntil.Unix()

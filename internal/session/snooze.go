@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,31 +31,49 @@ type SnoozePreset struct {
 // snoozeMinLead keeps a suggestion from being almost now.
 const snoozeMinLead = 30 * time.Minute
 
-// SnoozeSuggestions returns the picker rows for now. They are landmarks in
-// the week rather than durations, because that is how Eric snoozes (10/12:
-// "push something off to the weekend, till next Monday, till later in the
-// week"); durations and odd times are typed.
+// SnoozeSuggestions returns the picker rows for now: a steady ladder, each
+// step further out than the last, the same every day of the week (the old
+// weekday landmarks changed meaning from day to day). The picker shows each
+// row's real day and time beside it.
 //
-//	Tonight           today 8pm, until 7:30pm
-//	Later this week   Thu 9am on Mon/Tue, Fri 9am on Wed/Thu, absent Fri–Sun
-//	This weekend      Sat 9am Mon–Fri (and early Sat), Sun 9am on Sat, absent Sun
-//	Next Monday       the Monday after today, 9am
-//	In 2 weeks        today + 14 days, 9am
-//	In a month        today + 1 month, 9am
+//	In 1 hour      now + 1h, to the next quarter hour (not between 11pm and 7am)
+//	In 3 hours     now + 3h, likewise
+//	This morning   today 9am, while it is at least half an hour off
+//	Tonight        today 8pm
+//	Tomorrow       tomorrow 9am
+//	In 2 days      9am
+//	Next Monday    the Monday after today, 9am
+//	In 1 week      9am
+//	In 2 weeks     9am
+//	In a month     9am, the same date (or the month's last day)
+//
+// A row closer than half an hour, or landing on the same time as an earlier
+// one, is left out; the rows are in time order.
 func SnoozeSuggestions(now time.Time) []SnoozePreset {
 	loc := now.Location()
 	y, m, d := now.Date()
 	at := func(dayOffset, hour int) time.Time {
 		return time.Date(y, m, d+dayOffset, hour, 0, 0, 0, loc)
 	}
-	wd := now.Weekday()
-	daysUntil := func(target time.Weekday) int { // strictly after today
-		delta := (int(target) - int(wd) + 7) % 7
-		if delta == 0 {
-			delta = 7
+	quarter := func(t time.Time) time.Time { // up to the next :00, :15, :30, :45
+		r := t.Truncate(15 * time.Minute)
+		if r.Before(t) {
+			r = r.Add(15 * time.Minute)
 		}
-		return delta
+		return r
 	}
+	monday := (int(time.Monday) - int(now.Weekday()) + 7) % 7
+	if monday == 0 {
+		monday = 7
+	}
+	// A month on, the same day, or the month's last day when it is shorter
+	// (Jan 31 is Feb 28, not Mar 3).
+	ny, nm, _ := time.Date(y, m+1, 1, 0, 0, 0, 0, loc).Date()
+	last := time.Date(ny, nm+1, 0, 0, 0, 0, 0, loc).Day()
+	month := time.Date(ny, nm, min(d, last), 0, 0, 0, 0, loc)
+	// The hour rows never land in the night: one that falls between 11pm
+	// and 7am is left out.
+	night := func(t time.Time) bool { return t.Hour() >= 23 || t.Hour() < 7 }
 
 	var rows []SnoozePreset
 	add := func(label string, t time.Time) {
@@ -68,33 +87,23 @@ func SnoozeSuggestions(now time.Time) []SnoozePreset {
 		}
 		rows = append(rows, SnoozePreset{Label: label, At: t})
 	}
-
-	add("Tonight", at(0, 20))
-
-	switch wd {
-	case time.Monday, time.Tuesday:
-		add("Later this week", at(daysUntil(time.Thursday), DefaultWakeHour))
-	case time.Wednesday, time.Thursday:
-		add("Later this week", at(daysUntil(time.Friday), DefaultWakeHour))
-	}
-
-	switch wd {
-	case time.Saturday:
-		if sat := at(0, DefaultWakeHour); sat.Sub(now) >= snoozeMinLead {
-			add("This weekend", sat)
-		} else {
-			add("This weekend", at(1, DefaultWakeHour))
+	for _, r := range []struct {
+		label string
+		after time.Duration
+	}{{"In 1 hour", time.Hour}, {"In 3 hours", 3 * time.Hour}} {
+		if t := quarter(now.Add(r.after)); !night(t) {
+			add(r.label, t)
 		}
-	case time.Sunday:
-		// no weekend row
-	default:
-		add("This weekend", at(daysUntil(time.Saturday), DefaultWakeHour))
 	}
-
-	add("Next Monday", at(daysUntil(time.Monday), DefaultWakeHour))
+	add("This morning", at(0, DefaultWakeHour)) // shown while 9am is still half an hour off
+	add("Tonight", at(0, 20))
+	add("Tomorrow", at(1, DefaultWakeHour))
+	add("In 2 days", at(2, DefaultWakeHour))
+	add("Next Monday", at(monday, DefaultWakeHour))
+	add("In 1 week", at(7, DefaultWakeHour))
 	add("In 2 weeks", at(14, DefaultWakeHour))
-	month := now.AddDate(0, 1, 0)
 	add("In a month", time.Date(month.Year(), month.Month(), month.Day(), DefaultWakeHour, 0, 0, 0, loc))
+	sort.SliceStable(rows, func(a, b int) bool { return rows[a].At.Before(rows[b].At) })
 	return rows
 }
 
