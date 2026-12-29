@@ -11,6 +11,22 @@ the in-app updater downloads the `agent-desk_<version>_<os>_<arch>.tar.gz` asset
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-29
+
+### Added
+
+- A second screen, the Apollo panels. `agent-desk` opens the classic list as before; `agent-apollo` (installed by the Homebrew cask) or `agent-desk --apollo` opens the panels, and the backtick key switches between them at any time.
+- On the panels: a lamp per session in full-width group panels, lit lamps on one line (name and age, the color giving the state, `c` expands one), quiet sessions as one-line buttons (`f` folds a lamp), closed groups and one snoozed collection in a strip at the bottom, and the selection kept centered as the board scrolls.
+- `Shift+R` on the panels opens a menu: reconnect every session that is not running, restart tmux for all of them once every agent is idle, or restart one on a fresh tmux session.
+- Inside a session opened from the panels: `Shift+←`/`→` cycle its group, `Shift+↑`/`↓` move between groups, `Option+S` snoozes it and `Option+M` cycles its mark, shown on the status line.
+- Renaming a session on the panels renames its tmux session.
+
+### Changed
+
+- The snooze picker is a steady ladder, the same every day: 1 hour, 3 hours, tonight, tomorrow, 2 days, next Monday, 1 week, 2 weeks, a month. Typed digits are always read as a time.
+- Session ages and the recent sort use the last real exchange in the transcript.
+- Moving a group or session with `Shift+↑`/`↓` takes in one press and keeps the cursor on what moved.
+
 ## [1.0.34] - 2026-12-07
 
 ### Changed
